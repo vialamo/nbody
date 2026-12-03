@@ -52,6 +52,18 @@ void HDF5Writer::write_particle_vec(H5::Group& group, const char* dataset_name,
     dataset.close();
 }
 
+void HDF5Writer::write_particle_vec(H5::Group& group, const char* dataset_name,
+                                    const std::vector<uint8_t>& vec) {
+    hsize_t dims[1] = {vec.size()};
+    H5::DataSpace dataspace(1, dims);
+    H5::DataSet dataset = group.createDataSet(
+        dataset_name, H5::PredType::NATIVE_UINT8, dataspace);
+    if (!vec.empty()) {
+        dataset.write(vec.data(), H5::PredType::NATIVE_UINT8);
+    }
+    dataset.close();
+}
+
 void HDF5Writer::write_particle_vec3d(H5::Group& group,
                                       const char* dataset_name,
                                       const std::vector<Eigen::Vector3d>& vec) {
@@ -87,7 +99,7 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
 
     for (int attempt = 1; attempt <= max_retries; ++attempt) {
         try {
-            H5::H5File file(filename, H5F_ACC_TRUNC | H5F_ACC_SWMR_WRITE);
+            H5::H5File file(filename, H5F_ACC_TRUNC);
 
             H5::Group root_group = file.openGroup("/");
 
@@ -142,10 +154,10 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
                             config.comoving_softening_factor);
             set_attr_double(config_group, "softening_cap_scale_factor",
                             config.softening_cap_a);
-            set_attr_bool(config_group, "use_pm", config.use_PM);
-            set_attr_bool(config_group, "use_pp", config.use_PP);
+            set_attr_bool(config_group, "use_pm", config.use_pm);
+            set_attr_bool(config_group, "use_pp", config.use_pp);
             set_attr_double(config_group, "pm_smoothing_cells",
-                            config.PM_smoothing_cells);
+                            config.pm_smoothing_cells);
             set_attr_double(config_group, "cutoff_radius_factor",
                             config.cutoff_radius_factor);
 
@@ -154,7 +166,6 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
                             InitialConfig::to_string(config.initial_setup));
             set_attr_bool(config_group, "use_glass", config.use_glass);
             set_attr_bool(config_group, "fixed_ics", config.fixed_ics);
-            set_attr_bool(config_group, "invert_phases", config.invert_phases);
             set_attr_double(config_group, "initial_gas_temp_k",
                             config.initial_gas_temperature_k);
             set_attr_double(config_group, "seed_metallicity_solar",
@@ -183,6 +194,10 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
                             config.pairwise_limiter_psi1);
             set_attr_double(config_group, "pairwise_limiter_psi2",
                             config.pairwise_limiter_psi2);
+            set_attr_bool(config_group, "enable_metal_diffusion",
+                          config.enable_metal_diffusion);
+            set_attr_double(config_group, "metal_diffusion_coeff",
+                            config.metal_diffusion_coeff);
 
             // [thermodynamics]
             set_attr_double(config_group, "gamma", config.gamma);
@@ -195,14 +210,46 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
                             config.entropy_switch_akin);
             set_attr_double(config_group, "entropy_switch_alpha_grav",
                             config.entropy_switch_agrav);
+            set_attr_bool(config_group, "use_effective_eos",
+                          config.use_effective_eos);
+            set_attr_double(config_group, "eos_gamma", config.eos_gamma);
+            set_attr_double(config_group, "eos_temp_k", config.eos_temp_k);
+            set_attr_double(config_group, "eos_mu", config.eos_mu);
+            set_attr_double(config_group, "eos_density_threshold_cgs",
+                            config.eos_density_threshold_cgs);
+            set_attr_double(config_group, "eos_overdensity_threshold",
+                            config.eos_overdensity_threshold);
 
             // [cooling]
             set_attr_bool(config_group, "enable_cooling",
                           config.enable_cooling);
-            set_attr_double(config_group, "cooling_cutoff_k",
-                            config.cooling_cutoff_k);
             set_attr_string(config_group, "cooling_table_path",
                             config.cooling_table_path);
+
+            // [stars]
+            set_attr_bool(config_group, "enable_star_formation",
+                          config.enable_star_formation);
+            set_attr_double(config_group, "sf_density_threshold_cgs",
+                            config.sf_density_threshold_cgs);
+            set_attr_double(config_group, "sf_overdensity_threshold",
+                            config.sf_overdensity_threshold);
+            set_attr_double(config_group, "sf_max_temp_k",
+                            config.sf_max_temp_k);
+            set_attr_double(config_group, "sf_efficiency",
+                            config.sf_efficiency);
+            set_attr_bool(config_group, "sf_require_converging_flow",
+                          config.sf_require_converging_flow);
+            set_attr_bool(config_group, "enable_sn_feedback",
+                          config.enable_sn_feedback);
+            set_attr_double(config_group, "sn_delay_myr", config.sn_delay_myr);
+            set_attr_double(config_group, "sn_delta_t_k", config.sn_delta_t_k);
+            set_attr_double(config_group, "sn_f_th", config.sn_f_th);
+            set_attr_double(config_group, "sn_energy_per_msun_erg",
+                            config.sn_energy_per_msun_erg);
+            set_attr_double(config_group, "sn_mu_ionized",
+                            config.sn_mu_ionized);
+            set_attr_double(config_group, "sn_metal_yield",
+                            config.sn_metal_yield);
 
             // [time]
             set_attr_double(config_group, "max_dt_dynamical_factor",
@@ -243,31 +290,33 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
             set_attr_double(units_group, "factor_u_to_t", config.factor_u_to_t);
             units_group.close();
 
-            H5::Group particle_group = root_group.createGroup("Particles");
+            // DM
+            H5::Group dm_group = root_group.createGroup("DM");
+            const ParticleSystem& dm = state.dm;
+            set_attr_double(dm_group, "cumulative_gravitational_work",
+                            dm.budget.gravitational_work);
+            set_attr_double(dm_group, "cumulative_expansion_work",
+                            dm.budget.expansion_work);
 
-            set_attr_double(particle_group, "cumulative_gravitational_work",
-                            state.dm.budget.gravitational_work);
-            set_attr_double(particle_group, "cumulative_expansion_work",
-                            state.dm.budget.expansion_work);
+            write_particle_vec(dm_group, "position_x", dm.pos_x);
+            write_particle_vec(dm_group, "position_y", dm.pos_y);
+            write_particle_vec(dm_group, "position_z", dm.pos_z);
 
-            write_particle_vec(particle_group, "position_x", state.dm.pos_x);
-            write_particle_vec(particle_group, "position_y", state.dm.pos_y);
-            write_particle_vec(particle_group, "position_z", state.dm.pos_z);
+            write_particle_vec(dm_group, "velocity_x", dm.vel_x);
+            write_particle_vec(dm_group, "velocity_y", dm.vel_y);
+            write_particle_vec(dm_group, "velocity_z", dm.vel_z);
 
-            write_particle_vec(particle_group, "velocity_x", state.dm.vel_x);
-            write_particle_vec(particle_group, "velocity_y", state.dm.vel_y);
-            write_particle_vec(particle_group, "velocity_z", state.dm.vel_z);
+            write_particle_vec(dm_group, "acceleration_x", dm.acc_x);
+            write_particle_vec(dm_group, "acceleration_y", dm.acc_y);
+            write_particle_vec(dm_group, "acceleration_z", dm.acc_z);
 
-            write_particle_vec(particle_group, "acceleration_x",
-                               state.dm.acc_x);
-            write_particle_vec(particle_group, "acceleration_y",
-                               state.dm.acc_y);
-            write_particle_vec(particle_group, "acceleration_z",
-                               state.dm.acc_z);
+            write_particle_vec(dm_group, "mass", dm.mass);
+            if (config.use_adaptive_softening_dm) {
+                write_particle_vec(dm_group, "density", dm.rho);
+            }
+            dm_group.close();
 
-            write_particle_vec(particle_group, "mass", state.dm.mass);
-            particle_group.close();
-
+            // Gas
             H5::Group gas_group = root_group.createGroup("Gas");
             const GasParticleSystem& gas = state.gas;
             set_attr_double(gas_group, "cumulative_radiated_energy",
@@ -284,6 +333,12 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
                             gas.budget.def_switch);
             set_attr_double(gas_group, "cumulative_floor_injected_energy",
                             gas.budget.floor_injection);
+            set_attr_double(gas_group, "cumulative_sf_ke_transfer",
+                            gas.budget.sf_ke_transfer);
+            set_attr_double(gas_group, "cumulative_sf_thermal_loss",
+                            gas.budget.sf_thermal_loss);
+            set_attr_double(gas_group, "cumulative_sn_feedback_energy",
+                            gas.budget.sn_feedback_energy);
 
             write_particle_vec(gas_group, "position_x", gas.pos_x);
             write_particle_vec(gas_group, "position_y", gas.pos_y);
@@ -315,8 +370,40 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
             write_particle_vec3d(gas_group, "grad_p", gas.grad_p);
             write_particle_vec(gas_group, "condition_number", gas.cond_num);
             write_particle_vec(gas_group, "n_enc", gas.n_enc_final);
-
             gas_group.close();
+
+            // Stars
+            const StarParticleSystem& stars = state.stars;
+            if (stars.num_particles > 0) {
+                H5::Group stars_group = root_group.createGroup("Stars");
+
+                set_attr_double(stars_group, "cumulative_gravitational_work",
+                                stars.budget.gravitational_work);
+                set_attr_double(stars_group, "cumulative_expansion_work",
+                                stars.budget.expansion_work);
+
+                write_particle_vec(stars_group, "position_x", stars.pos_x);
+                write_particle_vec(stars_group, "position_y", stars.pos_y);
+                write_particle_vec(stars_group, "position_z", stars.pos_z);
+
+                write_particle_vec(stars_group, "velocity_x", stars.vel_x);
+                write_particle_vec(stars_group, "velocity_y", stars.vel_y);
+                write_particle_vec(stars_group, "velocity_z", stars.vel_z);
+
+                write_particle_vec(stars_group, "acceleration_x", stars.acc_x);
+                write_particle_vec(stars_group, "acceleration_y", stars.acc_y);
+                write_particle_vec(stars_group, "acceleration_z", stars.acc_z);
+
+                write_particle_vec(stars_group, "mass", stars.mass);
+
+                write_particle_vec(stars_group, "birth_time", stars.birth_time);
+                write_particle_vec(stars_group, "initial_mass",
+                                   stars.initial_mass);
+                write_particle_vec(stars_group, "metal_frac", stars.metal_frac);
+                write_particle_vec(stars_group, "has_exploded",
+                                   stars.has_exploded);
+                stars_group.close();
+            }
 
             root_group.close();
             file.close();

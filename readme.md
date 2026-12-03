@@ -12,7 +12,11 @@ This repository contains a Tree-accelerated P³M/MFM cosmological C++ code, alon
 * **Hydrodynamics:**
     * **MFM Solver:** Implements a Lagrangian **Meshless Finite Mass (MFM)** particle-based solver.
     * **HLLC and exact Riemann Solvers:** Implements both the Harten-Lax-van Leer-Contact (HLLC) approximate solver and an exact Riemann solver to compute fluxes.
-    * **Radiative Thermodynamics:** Features a table-based model that incorporates metallicity-dependent cooling and cosmic ultraviolet background (UVB) heating. The code uses the Dual Energy Formalism and an entropy switch to avoid internal energy corruption. 
+    * **Radiative Thermodynamics:** Features a table-based model that incorporates metallicity-dependent cooling and cosmic ultraviolet background (UVB) heating. The code uses the Dual Energy Formalism and an entropy switch to avoid internal energy corruption.
+    * **Metal Enrichment & Diffusion:** Tracks metallicity across gas and star particles, combining smooth SNII metal injection with conservative Smagorinsky-style subgrid turbulent diffusion across MFM faces.
+* **Star Formation & Feedback:**
+    * **Stochastic Star Formation:** Converts cold, dense gas into collisionless star particles using a threshold-based stochastic Schmidt-law model on top of a polytropic effective equation of state (eEOS).
+    * **Supernova Feedback:** Implements stochastic thermal Type II supernova (SNII) feedback to heat the surrounding ISM and prevent numerical overcooling.
 * **High-Performance Computing (HPC):**
     * **OpenMP Multithreading and SIMD Vectorization:** The code is parallelized across available CPU cores and leverages AVX vectorization.
     * **GPU Offloading:** Gravity can be offloaded to GPUs and executed in parallel with the CPU's hydro computations.
@@ -26,7 +30,7 @@ This repository contains a Tree-accelerated P³M/MFM cosmological C++ code, alon
 * [`/src/`](src/): The C++ source of the cosmological code.
 * [`/docs/`](docs/): Contains several documents, including a methods document, in Markdown format. It includes a `Makefile` to build the sources into EPUB and PDF files.
 * [`/examples/`](examples/): Contains configuration files for typical simulations and tests.
-* [`/scripts/`](scripts/): Contains Python utilities for post-processing, including a dashboard (`dashboard.py`) to plot and diagnose physics from the HDF5 outputs.
+* [`/scripts/`](scripts/): Contains Python utilities for post-processing, including a dashboard (`analyze_cosmo.py`) to plot and diagnose physics from the HDF5 outputs.
 
 ## Getting Started
 
@@ -97,7 +101,7 @@ ctest --output-on-failure
 ```
 
 ### Post processing scripts
-The `dashboard.py` script generates a visual diagnostic suite. It tracks the macroscopic state of the simulation, including cosmic expansion, structure growth, energy conservation, and thermodynamic phase diagrams. There are other scripts specifically for validating other kinds of simulations like Sod Shock Tube or Sedov Blaswave tests that work in the same way.
+The `analyze_cosmo.py` script generates a visual diagnostic suite. It tracks the macroscopic state of the simulation, including cosmic expansion, structure growth, energy conservation, and thermodynamic phase diagrams. There are other scripts specifically for validating other kinds of simulations like Sod Shock Tube or Sedov Blaswave tests that work in the same way.
 
 1.  **Prerequisites:** Requires `matplotlib`, `camb`, `numpy` and `h5py`.
     ```bash
@@ -107,7 +111,7 @@ The `dashboard.py` script generates a visual diagnostic suite. It tracks the mac
 
 2.  **Run:** Navigate to your project root and execute the script, passing the directory containing your `.hdf5` snapshots as an argument:
     ```bash
-    python scripts/dashboard.py build/outputs/timestamped_folder/
+    python scripts/analyze_cosmo.py build/outputs/timestamped_folder/
     ```
     This will open a window displaying the physical metrics of the run.
 
@@ -161,7 +165,8 @@ Defines the cosmological model of the universe.
 
 * **`comoving_softening_factor`**: The gravitational softening length as a multiplier of the mean inter-particle spacing.
 * **`softening_cap_scale_factor`**: The expansion scale factor at which the physical size of the softening length is capped (so that its physical size won't grow more). This may be needed to preserve halo density through the simulation.
-* **`use_adaptive_softening`**: For gas only, use adaptive softening based on each particle's smoothing length instead of the fixed one.
+* **`use_adaptive_softening_gas`**: For gas only, use adaptive softening length based the particle's smoothing length instead of the fixed one.
+* **`use_adaptive_softening_dm`**: Use adaptive softening length for dark matter.
 * **`use_pm`**: Boolean. Enables the long-range Particle-Mesh (PM) force calculation via Fast Fourier Transform.
 * **`use_pp`**: Boolean. Enables the short-range Particle-Particle (PP) direct summation for sub-grid resolution.
 * **`pm_smoothing_cells`**: The scale ($r_s$) of the Fourier-space Gaussian filter, defined in units of grid cells. Determines how smoothly the grid force is blunted to avoid anisotropic grid artifacts.
@@ -177,7 +182,6 @@ Controls the generation of the primordial density field and particle distributio
 * **`initial_gas_temp_k`**: The temperature of the baryonic gas at `start_a`, in Kelvin.
 * **`seed_metallicity_solar`**: The initial uniform metallicity mass fraction (Z) of the gas, expressed as a ratio to the present-day solar metallicity ($Z\odot$). Typically set to 0.0.
 * **`fixed_ics`**: Boolean. If `true`, the Zeldovich field is generated with the theoretical power amplitude (while keeping random phases). If false, it defaults to traditional Gaussian random amplitudes and phases.
-* **`invert_phases`**: Boolean. If `true`, the random phases are inverted when generating the Zeldovich field. Running paired simulations with `fixed_ics = true` and inverted phases eliminates in-box cosmic variance.
 * **`seed`**: Integer seed for the random number generator, ensuring reproducible initial density fields.
 
 ### `[hydro]`
@@ -194,22 +198,45 @@ Configures the fluid dynamics solver for the baryonic gas.
 * **`gradient_limiter_beta_min`**: Defines the lower bound for the $\beta$ parameter, applied when the shape matrix is poorly conditioned. A typical value is 1.0. Must be set to 0.0 alongside the maximum value to enforce a zeroth-order reconstruction.
 * **`pairwise_limiter_psi1`**: Controls the primary bounding envelope of the pairwise TVD face limiter. Defines the maximum allowed overshoot for the reconstructed face states relative to the absolute scalar differences between interacting particles (standard default is 0.5).
 * **`pairwise_limiter_psi2`**: Controls the secondary bounding envelope of the pairwise TVD face limiter. It restricts the extrapolated state relative to the linearly interpolated midpoint between particles (typical value is 0.25). Set to a very large value, alongside `psi1` and a high `beta`, to bypass all TVD constraints and achieve an unlimited second-order reconstruction.
+* **`enable_metal_diffusion`**: Boolean. If `true`, activates conservative subgrid turbulent metal diffusion across MFM faces using a Smagorinsky eddy-diffusivity model.
+* **`metal_diffusion_coeff`**: Float. Dimensionless Smagorinsky diffusion constant ($C_{\text{diff}}$) controlling the strength of turbulent metal mixing between neighboring gas particles. *(Default: `0.05`)*
 
 ### `[thermodynamics]`
 
 * **`gamma`**: The adiabatic index (ratio of specific heats) of the gas. Set to `1.6666666667` (5/3) for a monatomic, non-relativistic ideal gas.
 * **`primordial_mu`**: The mean molecular weight of the gas (e.g., `1.22` for neutral primordial hydrogen/helium gas). Used to map internal energy to physical temperatures.
 * **`temp_floor_k`**: The minimum temperature (in Kelvin) the gas is allowed to reach. Note that internally, the radiative cooling module halts at `cooling_cutoff_k` regardless, but this parameter acts as the ultimate floor for the hydrodynamics engine.
+* **`jeans_resolution_factor`**: Sets the Jeans resolution parameter $N_J$ for the Jeans pressure floor. It enforces the Truelove et al. (1997) criterion by guaranteeing that the local Jeans length $\lambda_J$ is always resolved by at least $N_J$ resolution elements. Typical value is 4.0. Set to 0.0 to disable.
 * **`dual_energy_threshold`**: Threshold to activate the dual energy formalism. If the internal energy falls below this fraction of the kinetic energy, the fallback is triggered.
 * **`entropy_switch_akin`**: Threshold to activate the entropy switch. If the internal energy falls below this fraction of the maximum relative kinetic energy of interacting neighbors the fallback is triggered to enforce purely adiabatic evolution.
 * **`entropy_switch_agrav`**: Threshold to activate the entropy switch. If the internal energy falls below this fraction of the local gravitational energy variation across the smoothing length, the fallback is triggered to enforce purely adiabatic evolution.
+* **`use_effective_eos`**: Boolean. If `true`, enforces a polytropic effective equation of state (eEOS) pressure floor in dense, star-forming gas to prevent artificial numerical fragmentation below the resolution scale.
+* **`eos_gamma`**: Float. Effective polytropic index ($\gamma_{\text{eff}}$) of the pressure floor ($P_{\text{eos}} \propto \rho^{\gamma_{\text{eff}}}$). A value of `4/3` (default) maintains a constant Jeans mass independent of density.
+* **`eos_temp_k`**: Float. Normalization temperature ($T_{\text{eos}}$, in Kelvin) of the effective equation of state at the threshold density. *(Default: `10000.0`)*
+* **`eos_mu`**: Float. Mean molecular weight ($\mu$) assumed for neutral primordial gas when converting $T_{\text{eos}}$ into comoving code pressure. *(Default: `1.2285`)*
+* **`eos_density_threshold_cgs`**: Float. Minimum physical hydrogen number density ($n_{\text{H},*}$, in $\text{cm}^{-3}$) above which the effective equation of state pressure floor is applied. Typically matches `sf_density_threshold_cgs`. *(Default: `0.1`)*
+* **`eos_overdensity_threshold`**: Float. Minimum cosmological gas overdensity ($\rho / \bar{\rho}_{\text{gas}}$) required to activate the effective equation of state, preventing it from affecting the high-redshift IGM. Typically matches `sf_overdensity_threshold`. *(Default: `55.0`)*
 
 ### `[cooling]`
 
 * **`enable_cooling`**: Boolean. If `true`, the code activates the cooling solver.
-* **`cooling_cutoff_k`**: The minimum temperature (in Kelvin) at which the gas is allowed to radiate via the analytical radiative cooling. This parameter is ignored if a cooling table is provided.
-* **`cooling_table_path`**: The file path to a pre-computed HDF5 cooling table (such as the HM2012 tables provided by Grackle) to compute metallicity-dependent cooling and UVB heating. When a table is provided, the analytical `cooling_cutoff_k` is overridden, and the code instead dynamically halts cooling at the configured `temp_floor_k`. The code has been tested with the Grackle data files (`CloudyData_UVB=HM2012.h5` is recommended), which can be found [here](https://github.com/grackle-project/grackle_data_files/tree/928696482fbe15d9bac4382de6134d95568f099c/input) or downloaded using the `fetch_data.sh` script found in the `data` folder.
+* **`cooling_table_path`**: The file path to a pre-computed HDF5 cooling table (such as the HM2012 tables provided by Grackle) to compute metallicity-dependent cooling and UVB heating. The code has been tested with the Grackle data files (`CloudyData_UVB=HM2012.h5` is recommended), which can be found [here](https://github.com/grackle-project/grackle_data_files/tree/928696482fbe15d9bac4382de6134d95568f099c/input) or downloaded using the `fetch_data.sh` script found in the `data` folder.
 
+### `[stars]`
+
+* **`enable_star_formation`**: Boolean. If `true`, activates the stochastic star formation subgrid model.
+* **`sf_density_threshold_cgs`**: Float. Minimum physical hydrogen number density ($n_{\text{H}}$, in $\text{cm}^{-3}$) required for a gas particle to be eligible for star formation. *(Default: `0.1`)*
+* **`sf_overdensity_threshold`**: Float. Minimum cosmological gas overdensity ($\rho / \bar{\rho}_{\text{gas}}$) required to form stars, preventing spurious star formation in the high-redshift IGM. *(Default: `55.0`)*
+* **`sf_max_temp_k`**: Float. Maximum gas temperature (in Kelvin) allowed for star formation. *(Default: `1.5e4`)*
+* **`sf_efficiency`**: Float. Star formation efficiency per local dynamical time ($c_*$). *(Default: `0.05`)*
+* **`sf_require_converging_flow`**: Boolean. If `true`, requires the local gas flow to be physically converging ($\nabla \cdot \mathbf{v} < 0$) before forming stars.
+* **`enable_sn_feedback`**: Boolean. If `true`, activates stochastic thermal Type II supernova feedback and metal enrichment.
+* **`sn_delay_myr`**: Float. Stellar age (in Myr) at which a star particle undergoes its Type II supernova explosion and metal release. *(Default: `30.0`)*
+* **`sn_delta_t_k`**: Float. Target temperature jump ($\Delta T$, in Kelvin) injected into stochastically heated gas neighbors to prevent numerical overcooling. *(Default: `3.16227766e7`, i.e., $10^{7.5}\,\text{K}$)*
+* **`sn_f_th`**: Float. Thermal coupling efficiency ($f_{\text{th}}$) controlling the fraction of available supernova energy injected into the ISM. *(Default: `1.0`)*
+* **`sn_energy_per_msun_erg`**: Float. Total Type II supernova energy available per solar mass of stars formed (in $\text{erg}\,M_\odot^{-1}$), calibrated for a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\,\text{erg}$ per SN). *(Default: `1.736e49`)*
+* **`sn_mu_ionized`**: Float. Mean molecular weight ($\mu$) assumed for hot, fully ionized gas when converting $\Delta T$ to specific internal energy. *(Default: `0.6`)*
+* **`sn_metal_yield`**: Float. Effective net Type II supernova metal yield ($y_{\text{SNII}}$) per unit stellar mass formed (Chabrier IMF), distributed smoothly across the sampled gas neighbors. Set to `0.0` to disable metal enrichment. *(Default: `0.025`)*
 
 ### `[time]`
 
@@ -267,7 +294,7 @@ This group contains the physical unit conversion multipliers:
 * **`unit_density_in_cgs`**: Multiplier to convert the raw code density to comoving CGS density ($\text{g/cm}^3$). To calculate the true physical density, you must multiply the code density by this factor, and then divide the result by $a^3$.
 * **`factor_u_to_t`**: Multiplier to convert the specific internal energy ($U$) of the gas in code units directly into Physical Temperature in Kelvin.
 
-### Dark Matter Particles (`/Particles`)
+### Dark Matter (`/DM`)
 
 This group contains flat 1D arrays for the dark matter particles.
 
@@ -275,6 +302,7 @@ This group contains flat 1D arrays for the dark matter particles.
 * **`velocity_[x,y,z]`**: Peculiar velocities in code units. To get physical peculiar velocities, apply the conversion factors and scale by $a$.
 * **`acceleration_[x,y,z]`**: Gravitational acceleration in code units.
 * **`mass`**: Particle mass in code units.
+* **`density`**: Only exported when `use_adaptive_softening_dm` is enabled. The *comoving* mass density computed at the particle's location. Apply volume conversions and **divide by $a^3$** for physical density.
 
 ### Baryonic Gas (`/Gas`)
 
@@ -286,6 +314,9 @@ This group contains the fluid state of the simulation.
 * **`cumulative_expansion_work`**: The total, integrated $P dV$ thermodynamic work performed by the gas against the expanding cosmic metric up to the current snapshot in code units. To convert this value to physical energy (Ergs), multiply it by the physical energy unit conversion factor and by $a^2$.
 * **`cumulative_entropy_switch_energy`**: The total, integrated thermal energy artificially injected or removed by the Dual Energy Formalism (DEF) and entropy switch arbiters. To convert this value to physical energy (Ergs), multiply it by the physical energy unit conversion factor and by $a^2$.
 * **`cumulative_floor_injected_energy`**: The total, integrated thermal energy artificially injected into the gas to maintain the minimum internal energy (temperature) floor up to the current snapshot in code units. To convert to physical energy (Ergs), multiply by the physical energy unit conversion factor and by $a^2$.
+* **`cumulative_sf_ke_transfer`**: The total, integrated kinetic energy transferred from the gas phase to the stellar phase as gas particles are converted into star particles up to the current snapshot in code units. To convert this value to physical energy (Ergs), multiply it by the physical energy unit conversion factor and by $a^2$.
+* **`cumulative_sf_thermal_loss`**: The total, integrated thermal (internal) energy removed from the gas phase when gas particles are converted into collisionless star particles up to the current snapshot in code units. To convert this value to physical energy (Ergs), multiply it by the physical energy unit conversion factor and by $a^2$.
+* **`cumulative_sn_feedback_energy`**: The total, integrated thermal energy injected into the gas by Type II supernova feedback events up to the current snapshot in code units. To convert this value to physical energy (Ergs), multiply it by the physical energy unit conversion factor and by $a^2$.
 
 This data is exported as 1D arrays where each index corresponds to a gas particle:
 
@@ -299,3 +330,16 @@ This data is exported as 1D arrays where each index corresponds to a gas particl
 * **`internal_energy`**: The specific comoving internal energy (energy per unit mass, $u$) of the particle. Multiply this array by $a^2$ to recover physical specific internal energy.
 * **`metal_fraction`**: The dimensionless mass fraction of metals ($Z$). No conversions are needed.
 * **`temperature`**: Converted internally and written directly in **Physical Kelvin**. No scale factor corrections are required.
+
+### Stars (`/Stars`)
+
+This data is exported as 1D arrays where each index corresponds to a star particle:
+
+* **`position_[x,y,z]`**: The comoving coordinates of the star particles.
+* **`velocity_[x,y,z]`**: The comoving velocities (peculiar velocities) of the star particles.
+* **`acceleration_[x,y,z]`**: The total comoving accelerations experienced by the particles.
+* **`mass`**: The mass of each star particle.
+* **`metal_frac`**: The dimensionless mass fraction of metals ($Z$). No conversions are needed.
+* **`birth_time`**: The simulation time (in code units) at which each star particle was formed. Used to track stellar age for supernova feedback events.
+* **`initial_mass`**: The mass of each star particle at the time of its formation (in code units), used to calculate supernova energy and metal yields.
+* **`has_exploded`**: A boolean flag (`0` or `1`) indicating whether the star particle has already undergone its Type II supernova feedback and metal enrichment event. No conversions are needed.

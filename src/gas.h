@@ -64,6 +64,9 @@ class GasParticleSystem {
     std::vector<Eigen::Vector3d> grad_vz;
     std::vector<Eigen::Vector3d> grad_p;  // [Pressure / Code Length]
 
+    std::vector<double> diff_coeff;  // Subgrid turbulent metal diffusion
+                                     // coefficient [Code Length^2 / Code Time]
+
     std::vector<double> v_sig_max;  // Cached max signal velocity (code units)
 
     EnergyBudget budget;
@@ -96,6 +99,7 @@ class GasParticleSystem {
     std::vector<double> hydro_dv_z;
     std::vector<double> hydro_du;
     std::vector<double> hydro_de;
+    std::vector<double> hydro_dM_Z;
 
     std::vector<double> snap_vel_x;
     std::vector<double> snap_vel_y;
@@ -126,6 +130,13 @@ class GasParticleSystem {
     };
     GasDiagnostics diag;
 
+    ParticleView view() {
+        return {num_particles,  ti_global_time,    pos_x.data(),  pos_y.data(),
+                pos_z.data(),   vel_x.data(),      vel_y.data(),  vel_z.data(),
+                acc_x.data(),   acc_y.data(),      acc_z.data(),  mass.data(),
+                ti_step.data(), ti_current.data(), ti_end.data(), &budget};
+    }
+
     GasParticleSystem(const Config& config);
 
     void add_particle(double px, double py, double pz, double vx, double vy,
@@ -146,6 +157,8 @@ class GasParticleSystem {
     void reset_diagnostic_counters();
     void reset_accumulators();
 
+    void remove_particles(std::vector<size_t>& indices_to_remove);
+
    private:
     void enforce_timestep_restrictions(uint64_t ti_dt, const Config& config);
     void sort_arrays(const std::vector<int>& sorted_indices);
@@ -162,7 +175,7 @@ class GasParticleSystem {
     static void permute_array(std::vector<T>& arr, std::vector<T>& scratch,
                               const std::vector<int>& sorted_indices) {
         const size_t n = arr.size();
-        if (scratch.size() < n) {
+        if (scratch.size() != n) {
             scratch.resize(n);
         }
 
@@ -171,5 +184,16 @@ class GasParticleSystem {
             scratch[i] = arr[sorted_indices[i]];
         }
         arr.swap(scratch);
+    }
+
+    template <typename T>
+    static void swap_and_pop(std::vector<T>& arr, size_t idx,
+                             size_t expected_size) {
+        if (arr.size() != expected_size) return;
+        const size_t last = expected_size - 1;
+        if (idx != last) {
+            arr[idx] = std::move(arr[last]);
+        }
+        arr.pop_back();
     }
 };

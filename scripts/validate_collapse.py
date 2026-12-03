@@ -72,13 +72,13 @@ def validate_dm_collapse_interactive(snapshot_dir):
             t = f['Header'].attrs['simulation_time'] 
             times.append(t) 
             
-            w_grav = f['Particles'].attrs.get('cumulative_gravitational_work', 0.0) 
-            w_exp = f['Particles'].attrs.get('cumulative_expansion_work', 0.0) 
+            w_grav = f['DM'].attrs.get('cumulative_gravitational_work', 0.0) 
+            w_exp = f['DM'].attrs.get('cumulative_expansion_work', 0.0) 
 
-            mass = f['Particles/mass'][:] 
-            vx = f['Particles/velocity_x'][:] 
-            vy = f['Particles/velocity_y'][:] 
-            vz = f['Particles/velocity_z'][:] 
+            mass = f['DM/mass'][:] 
+            vx = f['DM/velocity_x'][:] 
+            vy = f['DM/velocity_y'][:] 
+            vz = f['DM/velocity_z'][:] 
             
             K_current = np.sum(0.5 * mass * (vx**2 + vy**2 + vz**2))
             
@@ -154,13 +154,13 @@ def validate_dm_collapse_interactive(snapshot_dir):
             time = f['Header'].attrs['simulation_time'] 
             vl_ts.set_xdata([time, time]) 
             
-            x_full = f['Particles/position_x'][:] 
-            y_full = f['Particles/position_y'][:] 
-            z_full = f['Particles/position_z'][:] 
-            v_x = f['Particles/velocity_x'][:] 
-            v_y = f['Particles/velocity_y'][:] 
-            v_z = f['Particles/velocity_z'][:] 
-            mass = f['Particles/mass'][:]
+            x_full = f['DM/position_x'][:] 
+            y_full = f['DM/position_y'][:] 
+            z_full = f['DM/position_z'][:] 
+            v_x = f['DM/velocity_x'][:] 
+            v_y = f['DM/velocity_y'][:] 
+            v_z = f['DM/velocity_z'][:] 
+            mass = f['DM/mass'][:]
             
         dx = x_full - center 
         dy = y_full - center 

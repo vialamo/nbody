@@ -164,7 +164,7 @@ PM::PM(const Config& config)
     acc_y.setZero();
     acc_z.setZero();
 
-    if (config.use_PM) {
+    if (config.use_pm) {
         int Nx = config.mesh_size.x;
         int Ny = config.mesh_size.y;
         int Nz = config.mesh_size.z;
@@ -211,6 +211,10 @@ void PM::bin_and_assign_mass(SimState& state, const Config& config) {
     bin_and_add_mass(config, gas.num_particles, gas.pos_x, gas.pos_y, gas.pos_z,
                      gas.mass, gas.cic_data, rho);
 
+    StarParticleSystem& stars = state.stars;
+    bin_and_add_mass(config, stars.num_particles, stars.pos_x, stars.pos_y,
+                     stars.pos_z, stars.mass, stars.cic_data, rho);
+
     rho.data /= config.cell_volume;
 }
 
@@ -222,6 +226,10 @@ void PM::interpolate_forces(SimState& state, const Config& config) {
     GasParticleSystem& gas = state.gas;
     ::interpolate_forces(config, gas.num_particles, gas.cic_data, acc_x, acc_y,
                          acc_z, gas.acc_x, gas.acc_y, gas.acc_z);
+
+    StarParticleSystem& stars = state.stars;
+    ::interpolate_forces(config, stars.num_particles, stars.cic_data, acc_x,
+                         acc_y, acc_z, stars.acc_x, stars.acc_y, stars.acc_z);
 }
 
 void PM::compute_acceleration(SimState& state, const Config& config) {
@@ -232,7 +240,7 @@ void PM::compute_acceleration(SimState& state, const Config& config) {
     // Forward Transform
     fftw_execute(forward_plan);
 
-    const double r_s = config.PM_smoothing_cells * config.cell_size;
+    const double r_s = config.pm_smoothing_cells * config.cell_size;
 
     // Compute Frequencies in k-space
 #pragma omp parallel for collapse(3)

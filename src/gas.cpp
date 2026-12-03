@@ -46,6 +46,7 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     du_dt.reserve(config.num_gas_particles);
     de_dt.reserve(config.num_gas_particles);
     metal_frac.reserve(config.num_gas_particles);
+    diff_coeff.reserve(config.num_gas_particles);
 
     grad_rho.reserve(config.num_gas_particles);
     grad_vx.reserve(config.num_gas_particles);
@@ -80,6 +81,7 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     hydro_dv_z.reserve(config.num_gas_particles);
     hydro_du.reserve(config.num_gas_particles);
     hydro_de.reserve(config.num_gas_particles);
+    hydro_dM_Z.reserve(config.num_gas_particles);
 
     snap_vel_x.reserve(config.num_gas_particles);
     snap_vel_y.reserve(config.num_gas_particles);
@@ -125,6 +127,7 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     du_dt.push_back(0.0);
     de_dt.push_back(0.0);
     metal_frac.push_back(z_metal);
+    diff_coeff.push_back(0.0);
     B_matrix.push_back(Eigen::Matrix3d::Zero());
 
     entropy.push_back(0.0);
@@ -166,6 +169,7 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     hydro_dv_z.push_back(0.0);
     hydro_du.push_back(0.0);
     hydro_de.push_back(0.0);
+    hydro_dM_Z.push_back(0.0);
 
     snap_vel_x.push_back(0.0);
     snap_vel_y.push_back(0.0);
@@ -205,6 +209,7 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(du_dt, scratch_double, sorted_indices);
     permute_array(de_dt, scratch_double, sorted_indices);
     permute_array(metal_frac, scratch_double, sorted_indices);
+    permute_array(diff_coeff, scratch_double, sorted_indices);
 
     permute_array(vel_x_pred, scratch_double, sorted_indices);
     permute_array(vel_y_pred, scratch_double, sorted_indices);
@@ -222,6 +227,7 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(hydro_dv_z, scratch_double, sorted_indices);
     permute_array(hydro_du, scratch_double, sorted_indices);
     permute_array(hydro_de, scratch_double, sorted_indices);
+    permute_array(hydro_dM_Z, scratch_double, sorted_indices);
 
     permute_array(snap_vel_x, scratch_double, sorted_indices);
     permute_array(snap_vel_y, scratch_double, sorted_indices);
@@ -402,8 +408,8 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
                                  acc_z[i] * acc_z[i]);
         if (a_mag > 0.0) {
             double eps_i = epsilon;
-            if (config.use_adaptive_softening) {
-                double eps_max = config.use_PM
+            if (config.use_adaptive_softening_gas) {
+                double eps_max = config.use_pm
                                      ? std::sqrt(config.cutoff_radius_squared)
                                      : std::numeric_limits<double>::infinity();
                 eps_i = std::clamp(h[i], softening_length, eps_max);
@@ -543,12 +549,110 @@ void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
     }
 }
 
+void GasParticleSystem::remove_particles(
+    std::vector<size_t>& indices_to_remove) {
+    if (indices_to_remove.empty()) return;
+
+    // Sort descending so swapping from the back never invalidates earlier
+    // indices
+    std::sort(indices_to_remove.rbegin(), indices_to_remove.rend());
+
+    for (size_t idx : indices_to_remove) {
+        const size_t n = num_particles;
+
+        // Core physical quantities
+        swap_and_pop(pos_x, idx, n);
+        swap_and_pop(pos_y, idx, n);
+        swap_and_pop(pos_z, idx, n);
+        swap_and_pop(vel_x, idx, n);
+        swap_and_pop(vel_y, idx, n);
+        swap_and_pop(vel_z, idx, n);
+        swap_and_pop(acc_x, idx, n);
+        swap_and_pop(acc_y, idx, n);
+        swap_and_pop(acc_z, idx, n);
+        swap_and_pop(mass, idx, n);
+
+        // Hydro & thermodynamics
+        swap_and_pop(hydro_acc_x, idx, n);
+        swap_and_pop(hydro_acc_y, idx, n);
+        swap_and_pop(hydro_acc_z, idx, n);
+        swap_and_pop(h, idx, n);
+        swap_and_pop(rho, idx, n);
+        swap_and_pop(omega, idx, n);
+        swap_and_pop(pressure, idx, n);
+        swap_and_pop(total_energy, idx, n);
+        swap_and_pop(u, idx, n);
+        swap_and_pop(du_dt, idx, n);
+        swap_and_pop(de_dt, idx, n);
+        swap_and_pop(metal_frac, idx, n);
+        swap_and_pop(diff_coeff, idx, n);
+        swap_and_pop(B_matrix, idx, n);
+        swap_and_pop(cond_num, idx, n);
+        swap_and_pop(entropy, idx, n);
+        swap_and_pop(max_rel_ke, idx, n);
+
+        // Gradients & signal velocity
+        swap_and_pop(grad_rho, idx, n);
+        swap_and_pop(grad_vx, idx, n);
+        swap_and_pop(grad_vy, idx, n);
+        swap_and_pop(grad_vz, idx, n);
+        swap_and_pop(grad_p, idx, n);
+        swap_and_pop(v_sig_max, idx, n);
+
+        // Spatial hashing (bvh_nodes is rebuilt in build_lbvh)
+        swap_and_pop(cic_data, idx, n);
+        swap_and_pop(morton_codes, idx, n);
+        swap_and_pop(sorted_indices, idx, n);
+
+        // Timeline & wakeup state
+        swap_and_pop(ti_step, idx, n);
+        swap_and_pop(ti_current, idx, n);
+        swap_and_pop(ti_end, idx, n);
+        swap_and_pop(changed_timestep, idx, n);
+        swap_and_pop(is_active, idx, n);
+        swap_and_pop(needs_wakeup, idx, n);
+
+        // Predicted & hydro accumulators
+        swap_and_pop(vel_x_pred, idx, n);
+        swap_and_pop(vel_y_pred, idx, n);
+        swap_and_pop(vel_z_pred, idx, n);
+        swap_and_pop(pressure_pred, idx, n);
+        swap_and_pop(hydro_dv_x, idx, n);
+        swap_and_pop(hydro_dv_y, idx, n);
+        swap_and_pop(hydro_dv_z, idx, n);
+        swap_and_pop(hydro_du, idx, n);
+        swap_and_pop(hydro_de, idx, n);
+        swap_and_pop(hydro_dM_Z, idx, n);
+
+        // Snapshot backups & debugging
+        swap_and_pop(snap_vel_x, idx, n);
+        swap_and_pop(snap_vel_y, idx, n);
+        swap_and_pop(snap_vel_z, idx, n);
+        swap_and_pop(snap_u, idx, n);
+        swap_and_pop(snap_total_energy, idx, n);
+        swap_and_pop(snap_pressure, idx, n);
+        swap_and_pop(snap_entropy, idx, n);
+        swap_and_pop(n_enc_final, idx, n);
+
+        num_particles--;
+    }
+
+    // Rebuild active_indices so downstream calls in KDK_step see valid indices
+    active_indices.clear();
+    for (size_t i = 0; i < num_particles; ++i) {
+        if (is_active[i]) {
+            active_indices.push_back(static_cast<int>(i));
+        }
+    }
+}
+
 void GasParticleSystem::reset_accumulators() {
     std::fill(hydro_dv_x.begin(), hydro_dv_x.end(), 0.0);
     std::fill(hydro_dv_y.begin(), hydro_dv_y.end(), 0.0);
     std::fill(hydro_dv_z.begin(), hydro_dv_z.end(), 0.0);
     std::fill(hydro_du.begin(), hydro_du.end(), 0.0);
     std::fill(hydro_de.begin(), hydro_de.end(), 0.0);
+    std::fill(hydro_dM_Z.begin(), hydro_dM_Z.end(), 0.0);
 }
 
 void GasParticleSystem::reset_diagnostic_counters() {

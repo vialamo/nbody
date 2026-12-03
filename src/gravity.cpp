@@ -24,6 +24,38 @@ inline double compute_pm_taper(double r, double inv_two_r_s,
 #ifdef USE_GPU
 #pragma omp end declare target
 #endif
+
+double compute_species_timestep(size_t n, const double* ax, const double* ay,
+                                const double* az, const double* h,
+                                bool use_adaptive, double eps_min,
+                                double eps_max, double eta) {
+    if (n == 0) return std::numeric_limits<double>::infinity();
+
+    if (!use_adaptive || h == nullptr) {
+        double max_a_sq = 1e-18;
+#pragma omp parallel for reduction(max : max_a_sq) schedule(static)
+        for (size_t i = 0; i < n; ++i) {
+            double a_sq = ax[i] * ax[i] + ay[i] * ay[i] + az[i] * az[i];
+            if (a_sq > max_a_sq) max_a_sq = a_sq;
+        }
+        return std::sqrt((2.0 * eta * eps_min) / std::sqrt(max_a_sq));
+    }
+
+    double max_a_over_eps = 1e-9;
+#pragma omp parallel for reduction(max : max_a_over_eps) schedule(static)
+    for (size_t i = 0; i < n; ++i) {
+        double eps_i = h[i];
+        if (eps_i < eps_min) eps_i = eps_min;
+        if (eps_i > eps_max) eps_i = eps_max;
+
+        double a_mag = std::sqrt(ax[i] * ax[i] + ay[i] * ay[i] + az[i] * az[i]);
+        double ratio = a_mag / eps_i;
+        if (ratio > max_a_over_eps) max_a_over_eps = ratio;
+    }
+
+    return std::sqrt((2.0 * eta) / max_a_over_eps);
+}
+
 }  // namespace
 
 #ifdef USE_GPU
@@ -278,11 +310,100 @@ void GravitySolver::compute_dm_density_and_h(ParticleSystem& dm,
     }
 }
 
+void GravitySolver::upload_species_to_gpu(
+    size_t n, size_t offset, uint8_t type, const double* px, const double* py,
+    const double* pz, const double* m, const uint8_t* is_active,
+    const double* h, const double* rho, const double* omega, bool use_adaptive,
+    double eps_min, double eps_max) {
+    if (n == 0) return;
+
+    double *loc_u_px = d_u_px, *loc_u_py = d_u_py, *loc_u_pz = d_u_pz,
+           *loc_u_m = d_u_m;
+    int* loc_u_orig_idx = d_u_orig_idx;
+    uint8_t *loc_u_type = d_u_type, *loc_u_is_active = u_is_active.data();
+    double *loc_u_eps = d_u_eps, *loc_u_gradh_fac = d_u_gradh_fac;
+
+    if (use_adaptive && h && rho && omega) {
+#pragma omp target teams distribute parallel for is_device_ptr(            \
+        loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type, \
+            loc_u_eps, loc_u_gradh_fac)                                    \
+    map(to : px[0 : n], py[0 : n], pz[0 : n], m[0 : n], is_active[0 : n],  \
+            h[0 : n], rho[0 : n], omega[0 : n])
+        for (size_t i = 0; i < n; ++i) {
+            size_t dst = offset + i;
+            loc_u_px[dst] = px[i];
+            loc_u_py[dst] = py[i];
+            loc_u_pz[dst] = pz[i];
+            loc_u_m[dst] = m[i];
+            loc_u_orig_idx[dst] = static_cast<int>(i);
+            loc_u_type[dst] = type;
+            loc_u_is_active[dst] = is_active[i];
+
+            double h_i = h[i];
+            double eps_val = eps_min;
+            double gradh_fac = 0.0;
+            if (h_i <= eps_min) {
+                eps_val = eps_min;
+            } else if (h_i >= eps_max) {
+                eps_val = eps_max;
+            } else {
+                eps_val = h_i;
+                gradh_fac = (m[i] * h_i) / (3.0 * rho[i] * omega[i]);
+            }
+            loc_u_eps[dst] = eps_val;
+            loc_u_gradh_fac[dst] = gradh_fac;
+        }
+    } else {
+#pragma omp target teams distribute parallel for is_device_ptr(            \
+        loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type, \
+            loc_u_eps, loc_u_gradh_fac)                                    \
+    map(to : px[0 : n], py[0 : n], pz[0 : n], m[0 : n], is_active[0 : n])
+        for (size_t i = 0; i < n; ++i) {
+            size_t dst = offset + i;
+            loc_u_px[dst] = px[i];
+            loc_u_py[dst] = py[i];
+            loc_u_pz[dst] = pz[i];
+            loc_u_m[dst] = m[i];
+            loc_u_orig_idx[dst] = static_cast<int>(i);
+            loc_u_type[dst] = type;
+            loc_u_is_active[dst] = is_active[i];
+            loc_u_eps[dst] = eps_min;
+            loc_u_gradh_fac[dst] = 0.0;
+        }
+    }
+}
+
+void GravitySolver::download_species_accels(size_t n, uint8_t type, double* ax,
+                                            double* ay, double* az,
+                                            const int* d_active_idx,
+                                            size_t n_active) {
+    if (n == 0) return;
+
+    double *loc_u_ax = d_u_ax, *loc_u_ay = d_u_ay, *loc_u_az = d_u_az;
+    int* loc_u_orig_idx = d_u_orig_idx;
+    uint8_t* loc_u_type = d_u_type;
+
+#pragma omp target teams distribute parallel for map(tofrom : ax[0 : n],       \
+                                                         ay[0 : n], az[0 : n]) \
+    is_device_ptr(loc_u_ax, loc_u_ay, loc_u_az, loc_u_orig_idx, loc_u_type)
+    for (size_t k = 0; k < n_active; ++k) {
+        size_t i = d_active_idx[k];
+        if (loc_u_type[i] == type) {
+            int orig = loc_u_orig_idx[i];
+            ax[orig] += loc_u_ax[i];
+            ay[orig] += loc_u_ay[i];
+            az[orig] += loc_u_az[i];
+        }
+    }
+}
+
 void GravitySolver::prepare_arrays(ParticleSystem& dm, GasParticleSystem& gas,
+                                   StarParticleSystem& stars,
                                    const Config& config, Diagnostics& diag) {
     size_t n_dm = dm.num_particles;
     size_t n_gas = gas.num_particles;
-    size_t n_total = n_dm + n_gas;
+    size_t n_stars = stars.num_particles;
+    size_t n_total = n_dm + n_gas + n_stars;
 
     if (n_total == 0) return;
 
@@ -314,101 +435,30 @@ void GravitySolver::prepare_arrays(ParticleSystem& dm, GasParticleSystem& gas,
         loc_u_az[i] = 0.0;
     }
 
-    const bool use_adaptive = config.use_adaptive_softening;
+    const bool use_adaptive_gas = config.use_adaptive_softening_gas;
     const bool use_adaptive_dm = config.use_adaptive_softening_dm;
     const double eps_min = softening_length;
-    const double eps_max = config.use_PM
+    const double eps_max = config.use_pm
                                ? std::sqrt(config.cutoff_radius_squared)
                                : std::numeric_limits<double>::infinity();
 
     // On-Device Concatenation
     // Map the CPU particle arrays to the device temporarily to build the
     // unified arrays
-    double* d_dm_px = dm.pos_x.data();
-    double* d_dm_py = dm.pos_y.data();
-    double* d_dm_pz = dm.pos_z.data();
-    double* d_dm_m = dm.mass.data();
-    uint8_t* d_dm_is_active = dm.is_active.data();
-    double* d_dm_h = dm.h.data();
-    double* d_dm_rho = dm.rho.data();
-    double* d_dm_omega = dm.omega.data();
+    upload_species_to_gpu(n_dm, 0, 0, dm.pos_x.data(), dm.pos_y.data(),
+                          dm.pos_z.data(), dm.mass.data(), dm.is_active.data(),
+                          dm.h.data(), dm.rho.data(), dm.omega.data(),
+                          use_adaptive_dm, eps_min, eps_max);
 
-#pragma omp target teams distribute parallel for is_device_ptr(            \
-        loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type, \
-            loc_u_eps, loc_u_gradh_fac)                                    \
-    map(to : d_dm_px[0 : n_dm], d_dm_py[0 : n_dm], d_dm_pz[0 : n_dm],      \
-            d_dm_m[0 : n_dm], d_dm_is_active[0 : n_dm], d_dm_h[0 : n_dm],  \
-            d_dm_rho[0 : n_dm], d_dm_omega[0 : n_dm])
-    for (size_t i = 0; i < n_dm; ++i) {
-        loc_u_px[i] = d_dm_px[i];
-        loc_u_py[i] = d_dm_py[i];
-        loc_u_pz[i] = d_dm_pz[i];
-        loc_u_m[i] = d_dm_m[i];
-        loc_u_orig_idx[i] = i;
-        loc_u_type[i] = 0;  // Type 0: DM
-        loc_u_is_active[i] = d_dm_is_active[i];
+    upload_species_to_gpu(n_gas, n_dm, 1, gas.pos_x.data(), gas.pos_y.data(),
+                          gas.pos_z.data(), gas.mass.data(),
+                          gas.is_active.data(), gas.h.data(), gas.rho.data(),
+                          gas.omega.data(), use_adaptive_gas, eps_min, eps_max);
 
-        double eps_val = eps_min;
-        double gradh_fac = 0.0;
-        if (use_adaptive_dm) {
-            double h_i = d_dm_h[i];
-            if (h_i <= eps_min) {
-                eps_val = eps_min;
-            } else if (h_i >= eps_max) {
-                eps_val = eps_max;
-            } else {
-                eps_val = h_i;
-                gradh_fac =
-                    (d_dm_m[i] * h_i) / (3.0 * d_dm_rho[i] * d_dm_omega[i]);
-            }
-        }
-        loc_u_eps[i] = eps_val;
-        loc_u_gradh_fac[i] = gradh_fac;
-    }
-
-    if (n_gas > 0) {
-        double* d_gas_px = gas.pos_x.data();
-        double* d_gas_py = gas.pos_y.data();
-        double* d_gas_pz = gas.pos_z.data();
-        double* d_gas_m = gas.mass.data();
-        uint8_t* d_gas_is_active = gas.is_active.data();
-        double* d_gas_h = gas.h.data();
-        double* d_gas_rho = gas.rho.data();
-        double* d_gas_omega = gas.omega.data();
-
-#pragma omp target teams distribute parallel for is_device_ptr(             \
-        loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type,  \
-            loc_u_eps, loc_u_gradh_fac)                                     \
-    map(to : d_gas_px[0 : n_gas], d_gas_py[0 : n_gas], d_gas_pz[0 : n_gas], \
-            d_gas_m[0 : n_gas], d_gas_is_active[0 : n_gas],                 \
-            d_gas_h[0 : n_gas], d_gas_rho[0 : n_gas], d_gas_omega[0 : n_gas])
-        for (size_t i = 0; i < n_gas; ++i) {
-            size_t offset = n_dm + i;
-            loc_u_px[offset] = d_gas_px[i];
-            loc_u_py[offset] = d_gas_py[i];
-            loc_u_pz[offset] = d_gas_pz[i];
-            loc_u_m[offset] = d_gas_m[i];
-            loc_u_orig_idx[offset] = i;
-            loc_u_type[offset] = 1;  // Type 1: Gas
-            loc_u_is_active[offset] = d_gas_is_active[i];
-            double eps_val = eps_min;
-            double gradh_fac = 0.0;
-            if (use_adaptive) {
-                double h_i = d_gas_h[i];
-                if (h_i <= eps_min) {
-                    eps_val = eps_min;
-                } else if (h_i >= eps_max) {
-                    eps_val = eps_max;
-                } else {
-                    eps_val = h_i;
-                    gradh_fac = (d_gas_m[i] * h_i) /
-                                (3.0 * d_gas_rho[i] * d_gas_omega[i]);
-                }
-            }
-            loc_u_eps[offset] = eps_val;
-            loc_u_gradh_fac[offset] = gradh_fac;
-        }
-    }
+    upload_species_to_gpu(n_stars, n_dm + n_gas, 2, stars.pos_x.data(),
+                          stars.pos_y.data(), stars.pos_z.data(),
+                          stars.mass.data(), stars.is_active.data(), nullptr,
+                          nullptr, nullptr, false, eps_min, eps_max);
 
     auto t_transfer = std::chrono::high_resolution_clock::now();
 
@@ -578,61 +628,27 @@ void GravitySolver::compute_dm_density_and_h(ParticleSystem& dm,
 
 // Map accelerations back to native structures
 void GravitySolver::map_results(ParticleSystem& dm, GasParticleSystem& gas,
-                                Diagnostics& diag) {
+                                StarParticleSystem& stars, Diagnostics& diag) {
 #ifdef USE_GPU
-    size_t n_dm = dm.num_particles;
-    size_t n_gas = gas.num_particles;
     size_t n_active = u_active_indices.size();
-
     if (n_active == 0) return;
 
     int* d_active_idx = u_active_indices.data();
 
-    double *loc_u_ax = d_u_ax, *loc_u_ay = d_u_ay, *loc_u_az = d_u_az;
-    int* loc_u_orig_idx = d_u_orig_idx;
-    uint8_t* loc_u_type = d_u_type;
-
     auto start_return = std::chrono::high_resolution_clock::now();
 #pragma omp target data map(to : d_active_idx[0 : n_active])
     {
-        if (n_dm > 0) {
-            double* d_dm_ax = dm.acc_x.data();
-            double* d_dm_ay = dm.acc_y.data();
-            double* d_dm_az = dm.acc_z.data();
+        download_species_accels(dm.num_particles, 0, dm.acc_x.data(),
+                                dm.acc_y.data(), dm.acc_z.data(), d_active_idx,
+                                n_active);
 
-#pragma omp target teams distribute parallel for map(                     \
-        tofrom : d_dm_ax[0 : n_dm], d_dm_ay[0 : n_dm], d_dm_az[0 : n_dm]) \
-    is_device_ptr(loc_u_ax, loc_u_ay, loc_u_az, loc_u_orig_idx, loc_u_type)
-            for (size_t k = 0; k < n_active; ++k) {
-                size_t i = d_active_idx[k];
-                if (loc_u_type[i] == 0) {
-                    int orig = loc_u_orig_idx[i];
-                    d_dm_ax[orig] += loc_u_ax[i];
-                    d_dm_ay[orig] += loc_u_ay[i];
-                    d_dm_az[orig] += loc_u_az[i];
-                }
-            }
-        }
+        download_species_accels(gas.num_particles, 1, gas.acc_x.data(),
+                                gas.acc_y.data(), gas.acc_z.data(),
+                                d_active_idx, n_active);
 
-        if (n_gas > 0) {
-            double* d_gas_ax = gas.acc_x.data();
-            double* d_gas_ay = gas.acc_y.data();
-            double* d_gas_az = gas.acc_z.data();
-
-#pragma omp target teams distribute parallel for map(      \
-        tofrom : d_gas_ax[0 : n_gas], d_gas_ay[0 : n_gas], \
-            d_gas_az[0 : n_gas])                           \
-    is_device_ptr(loc_u_ax, loc_u_ay, loc_u_az, loc_u_orig_idx, loc_u_type)
-            for (size_t k = 0; k < n_active; ++k) {
-                size_t i = d_active_idx[k];
-                if (loc_u_type[i] == 1) {
-                    int orig = loc_u_orig_idx[i];
-                    d_gas_ax[orig] += loc_u_ax[i];
-                    d_gas_ay[orig] += loc_u_ay[i];
-                    d_gas_az[orig] += loc_u_az[i];
-                }
-            }
-        }
+        download_species_accels(stars.num_particles, 2, stars.acc_x.data(),
+                                stars.acc_y.data(), stars.acc_z.data(),
+                                d_active_idx, n_active);
     }
 
     auto end_return = std::chrono::high_resolution_clock::now();
@@ -645,15 +661,16 @@ void GravitySolver::map_results(ParticleSystem& dm, GasParticleSystem& gas,
 
 #ifdef USE_GPU
 void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
-                                 double a, const Config& config,
-                                 Diagnostics& diag) {
+                                 StarParticleSystem& stars, double a,
+                                 const Config& config, Diagnostics& diag) {
     size_t n_dm = dm.num_particles;
     size_t n_gas = gas.num_particles;
-    size_t n_total = n_dm + n_gas;
+    size_t n_stars = stars.num_particles;
+    size_t n_total = n_dm + n_gas + n_stars;
 
     if (n_total == 0) return;
 
-    prepare_arrays(dm, gas, config, diag);
+    prepare_arrays(dm, gas, stars, config, diag);
 
     size_t n_active = u_active_indices.size();
     if (n_active == 0) return;
@@ -661,15 +678,15 @@ void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
     // Shared Force Constants
     const Vec3& domain_size = config.domain_size;
     const double G = config.G / (a * a * a);
-    const double r_s = config.PM_smoothing_cells * config.cell_size;
-    const bool use_pm = config.use_PM;
+    const double r_s = config.pm_smoothing_cells * config.cell_size;
+    const bool use_pm = config.use_pm;
     const double epsilon = softening_length;
     const double search_sq = use_pm ? config.cutoff_radius_squared
                                     : std::numeric_limits<double>::infinity();
     const double inv_two_r_s = 1.0 / (2.0 * r_s);
     const double taper_coeff = 1.0 / (std::sqrt(M_PI) * r_s);
     const bool use_adaptive =
-        config.use_adaptive_softening || config.use_adaptive_softening_dm;
+        config.use_adaptive_softening_gas || config.use_adaptive_softening_dm;
 
     // Raw pointers for GPU Offload
     int* d_active_idx = u_active_indices.data();
@@ -805,164 +822,131 @@ void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
 }
 
 #else
+namespace {
+struct GravitySpeciesView {
+    size_t n;
+    size_t n_active;
+    const double* px;
+    const double* py;
+    const double* pz;
+    const double* mass;
+    double* ax;
+    double* ay;
+    double* az;
+    const BVHNode* bvh;
+    const int* active_idx;
+    const double* h;
+    const double* rho;
+    const double* omega;
+    bool use_adaptive;
+    std::vector<double> xi;
+};
+}  // namespace
+
 void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
-                                 double a, const Config& config,
-                                 Diagnostics& diag) {
-    if (dm.num_particles == 0 && gas.num_particles == 0) return;
+                                 StarParticleSystem& stars, double a,
+                                 const Config& config, Diagnostics& diag) {
+    if (dm.num_particles == 0 && gas.num_particles == 0 &&
+        stars.num_particles == 0) {
+        return;
+    }
 
     const Vec3& domain_size = config.domain_size;
     const double G = config.G / (a * a * a);
-    const double r_s = config.PM_smoothing_cells * config.cell_size;
-    const bool use_pm = config.use_PM;
+    const double r_s = config.pm_smoothing_cells * config.cell_size;
+    const bool use_pm = config.use_pm;
     const double epsilon = softening_length;
-    const bool use_adaptive = config.use_adaptive_softening;
-    const bool use_adaptive_dm = config.use_adaptive_softening_dm;
     const double eps_min = softening_length;
     const double eps_max = use_pm ? std::sqrt(config.cutoff_radius_squared)
                                   : std::numeric_limits<double>::infinity();
     const double inv_two_r_s = 1.0 / (2.0 * r_s);
     const double taper_coeff = 1.0 / (std::sqrt(M_PI) * r_s);
-
     const double search_sq = use_pm ? config.cutoff_radius_squared
                                     : std::numeric_limits<double>::infinity();
 
-    const size_t n_dm = dm.num_particles;
-    const size_t n_dm_active = dm.get_num_active();
+    // Register all species in one list (add BHs, etc. here later)
+    std::array<GravitySpeciesView, 3> species = {{
+        {dm.num_particles,
+         dm.get_num_active(),
+         dm.pos_x.data(),
+         dm.pos_y.data(),
+         dm.pos_z.data(),
+         dm.mass.data(),
+         dm.acc_x.data(),
+         dm.acc_y.data(),
+         dm.acc_z.data(),
+         dm.bvh_nodes.data(),
+         dm.active_indices.data(),
+         dm.h.data(),
+         dm.rho.data(),
+         dm.omega.data(),
+         config.use_adaptive_softening_dm,
+         {}},
 
-    const size_t n_gas = gas.num_particles;
-    const size_t n_gas_active = gas.get_num_active();
+        {gas.num_particles,
+         gas.get_num_active(),
+         gas.pos_x.data(),
+         gas.pos_y.data(),
+         gas.pos_z.data(),
+         gas.mass.data(),
+         gas.acc_x.data(),
+         gas.acc_y.data(),
+         gas.acc_z.data(),
+         gas.bvh_nodes.data(),
+         gas.active_indices.data(),
+         gas.h.data(),
+         gas.rho.data(),
+         gas.omega.data(),
+         config.use_adaptive_softening_gas,
+         {}},
 
-    // Extract DM pointers
-    double* d_dm_px = dm.pos_x.data();
-    double* d_dm_py = dm.pos_y.data();
-    double* d_dm_pz = dm.pos_z.data();
-    double* d_dm_m = dm.mass.data();
-    double* d_dm_ax = dm.acc_x.data();
-    double* d_dm_ay = dm.acc_y.data();
-    double* d_dm_az = dm.acc_z.data();
-    BVHNode* d_dm_bvh = dm.bvh_nodes.data();
-    int* d_dm_active_idx = dm.active_indices.data();
-    double* d_dm_h = dm.h.data();
-    double* d_dm_rho = dm.rho.data();
-    double* d_dm_omega = dm.omega.data();
-    std::vector<double> dm_xi(n_dm, 0.0);
-    double* d_dm_xi = dm_xi.data();
+        {stars.num_particles,
+         stars.get_num_active(),
+         stars.pos_x.data(),
+         stars.pos_y.data(),
+         stars.pos_z.data(),
+         stars.mass.data(),
+         stars.acc_x.data(),
+         stars.acc_y.data(),
+         stars.acc_z.data(),
+         stars.bvh_nodes.data(),
+         stars.active_indices.data(),
+         nullptr,
+         nullptr,
+         nullptr,
+         false,
+         {}},
+    }};
 
-    // Extract Gas pointers
-    double* d_gas_px = gas.pos_x.data();
-    double* d_gas_py = gas.pos_y.data();
-    double* d_gas_pz = gas.pos_z.data();
-    double* d_gas_m = gas.mass.data();
-    double* d_gas_ax = gas.acc_x.data();
-    double* d_gas_ay = gas.acc_y.data();
-    double* d_gas_az = gas.acc_z.data();
-    BVHNode* d_gas_bvh = gas.bvh_nodes.data();
-    int* d_gas_active_idx = gas.active_indices.data();
-    double* d_gas_h = gas.h.data();
+    // PASS 1: Accumulate adaptive softening correction xi_i for adaptive
+    // species
+    for (auto& target : species) {
+        if (!target.use_adaptive || target.n == 0) continue;
+        target.xi.assign(target.n, 0.0);
 
-    std::vector<double> gas_xi(n_gas, 0.0);
-    double* d_gas_xi = gas_xi.data();
-    double* d_gas_rho = gas.rho.data();
-    double* d_gas_omega = gas.omega.data();
-
-    // Accumulate xi_i for all DM particles (DM + gas neighbors)
-    if (use_adaptive_dm && n_dm > 0) {
 #pragma omp parallel for schedule(dynamic, 64)
-        for (size_t i = 0; i < n_dm; ++i) {
-            double h_i = d_dm_h[i];
-            if (h_i <= eps_min || h_i >= eps_max) {
-                d_dm_xi[i] = 0.0;
-                continue;
-            }
+        for (size_t i = 0; i < target.n; ++i) {
+            double h_i = target.h[i];
+            if (h_i <= eps_min || h_i >= eps_max) continue;
 
-            double p1_x = d_dm_px[i], p1_y = d_dm_py[i], p1_z = d_dm_pz[i];
+            double p1_x = target.px[i], p1_y = target.py[i],
+                   p1_z = target.pz[i];
             double eps_sq = h_i * h_i;
             double sum_dphi_dh = 0.0;
 
-            // Sum over DM neighbors (exclude self: r2 > 0.0)
-            LBVH::traverse(d_dm_bvh, d_dm_px, d_dm_py, d_dm_pz, p1_x, p1_y,
-                           p1_z, eps_sq, domain_size,
-                           [=, &sum_dphi_dh](int j, double dx, double dy,
-                                             double dz, double r2) {
-                               if (r2 > 0.0 && r2 < eps_sq) {
-                                   double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                                   double term =
-                                       d_dm_m[j] *
-                                       Kernels::gravity_dphi_dh(r, h_i);
-                                   if (use_pm) {
-                                       term *= std::erfc(r * inv_two_r_s);
-                                   }
-                                   sum_dphi_dh += term;
-                               }
-                           });
+            for (const auto& src : species) {
+                if (src.n == 0) continue;
+                const double* src_m = src.mass;
 
-            // Sum over Gas neighbors
-            if (n_gas > 0) {
                 LBVH::traverse(
-                    d_gas_bvh, d_gas_px, d_gas_py, d_gas_pz, p1_x, p1_y, p1_z,
-                    eps_sq, domain_size,
-                    [=, &sum_dphi_dh](int j, double dx, double dy, double dz,
-                                      double r2) {
-                        if (r2 < eps_sq) {
-                            double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                            double term =
-                                d_gas_m[j] * Kernels::gravity_dphi_dh(r, h_i);
-                            if (use_pm) {
-                                term *= std::erfc(r * inv_two_r_s);
-                            }
-                            sum_dphi_dh += term;
-                        }
-                    });
-            }
-
-            double fac =
-                (d_dm_m[i] * h_i) / (3.0 * d_dm_rho[i] * d_dm_omega[i]);
-            d_dm_xi[i] = fac * sum_dphi_dh;
-        }
-    }
-
-    // Accumulate xi_i for all gas particles (gas + DM neighbors)
-    if (use_adaptive && n_gas > 0) {
-#pragma omp parallel for schedule(dynamic, 64)
-        for (size_t i = 0; i < n_gas; ++i) {
-            double h_i = d_gas_h[i];
-            if (h_i <= eps_min || h_i >= eps_max) {
-                d_gas_xi[i] = 0.0;
-                continue;
-            }
-
-            double p1_x = d_gas_px[i], p1_y = d_gas_py[i], p1_z = d_gas_pz[i];
-            double eps_sq = h_i * h_i;
-            double sum_dphi_dh = 0.0;
-
-            // Sum over Gas neighbors
-            LBVH::traverse(d_gas_bvh, d_gas_px, d_gas_py, d_gas_pz, p1_x, p1_y,
-                           p1_z, eps_sq, domain_size,
-                           [=, &sum_dphi_dh](int j, double dx, double dy,
-                                             double dz, double r2) {
-                               if (r2 > 0.0 && r2 < eps_sq) {
-                                   double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                                   double term =
-                                       d_gas_m[j] *
-                                       Kernels::gravity_dphi_dh(r, h_i);
-                                   if (use_pm) {
-                                       term *= std::erfc(r * inv_two_r_s);
-                                   }
-                                   sum_dphi_dh += term;
-                               }
-                           });
-
-            // Sum over DM neighbors
-            if (n_dm > 0) {
-                LBVH::traverse(
-                    d_dm_bvh, d_dm_px, d_dm_py, d_dm_pz, p1_x, p1_y, p1_z,
-                    eps_sq, domain_size,
+                    src.bvh, src.px, src.py, src.pz, p1_x, p1_y, p1_z, eps_sq,
+                    domain_size,
                     [=, &sum_dphi_dh](int j, double dx, double dy, double dz,
                                       double r2) {
                         if (r2 > 0.0 && r2 < eps_sq) {
                             double r = std::sqrt(r2 + MIN_R2_EPSILON);
                             double term =
-                                d_dm_m[j] * Kernels::gravity_dphi_dh(r, h_i);
+                                src_m[j] * Kernels::gravity_dphi_dh(r, h_i);
                             if (use_pm) {
                                 term *= std::erfc(r * inv_two_r_s);
                             }
@@ -971,112 +955,69 @@ void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
                     });
             }
 
-            double fac =
-                (d_gas_m[i] * h_i) / (3.0 * d_gas_rho[i] * d_gas_omega[i]);
-            d_gas_xi[i] = fac * sum_dphi_dh;
+            double fac = (target.mass[i] * h_i) /
+                         (3.0 * target.rho[i] * target.omega[i]);
+            target.xi[i] = fac * sum_dphi_dh;
         }
     }
 
-    // STAGE 1: Target = DM, Trees = DM + Gas
-    if (n_dm > 0) {
+    // PASS 2: Compute gravitational accelerations for all active particles
+    for (size_t t_idx = 0; t_idx < species.size(); ++t_idx) {
+        auto& target = species[t_idx];
+        if (target.n == 0 || target.n_active == 0) continue;
 
 #pragma omp parallel for schedule(dynamic, 64)
-        for (size_t k = 0; k < n_dm_active; ++k) {
-            size_t i = d_dm_active_idx[k];
-            double p1_x = d_dm_px[i], p1_y = d_dm_py[i], p1_z = d_dm_pz[i];
+        for (size_t k = 0; k < target.n_active; ++k) {
+            size_t i = target.active_idx[k];
+            double p1_x = target.px[i], p1_y = target.py[i],
+                   p1_z = target.pz[i];
+            double m_i = target.mass[i];
+
             double eps_i = epsilon;
-            if (use_adaptive_dm) {
-                eps_i = d_dm_h[i];
-                if (eps_i < eps_min) eps_i = eps_min;
-                if (eps_i > eps_max) eps_i = eps_max;
+            if (target.use_adaptive) {
+                eps_i = std::clamp(target.h[i], eps_min, eps_max);
             }
-            double m_i = d_dm_m[i];
-            double xi_i = d_dm_xi[i];
+            double xi_i = target.use_adaptive ? target.xi[i] : 0.0;
+
             double local_acc_x = 0.0, local_acc_y = 0.0, local_acc_z = 0.0;
-            LBVH::traverse(
-                d_dm_bvh, d_dm_px, d_dm_py, d_dm_pz, p1_x, p1_y, p1_z,
-                search_sq, domain_size,
-                [=, &local_acc_x, &local_acc_y, &local_acc_z](
-                    int j, double dx, double dy, double dz, double r2) {
-                    if (r2 > search_sq) return;
 
-                    double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                    double m_j = d_dm_m[j];
+            for (size_t s_idx = 0; s_idx < species.size(); ++s_idx) {
+                const auto& src = species[s_idx];
+                if (src.n == 0) continue;
 
-                    double dphi_dr;
-                    double eps_j = epsilon;
-                    if (use_adaptive_dm) {
-                        eps_j = d_dm_h[j];
-                        if (eps_j < eps_min) eps_j = eps_min;
-                        if (eps_j > eps_max) eps_j = eps_max;
-                        dphi_dr =
-                            0.5 * (Kernels::gravity_derivatives(r, eps_i) +
-                                   Kernels::gravity_derivatives(r, eps_j));
-                    } else {
-                        dphi_dr = Kernels::gravity_derivatives(r, epsilon);
-                    }
+                const bool same_species = (t_idx == s_idx);
+                const bool use_sym_eps =
+                    (target.use_adaptive || src.use_adaptive);
+                const bool apply_gradh_corr =
+                    (same_species && target.use_adaptive);
+                const double* src_m = src.mass;
+                const double* src_h = src.h;
+                const double* src_xi =
+                    apply_gradh_corr ? src.xi.data() : nullptr;
 
-                    double force_mag_over_r = G * dphi_dr / r;
-
-                    if (use_pm) {
-                        force_mag_over_r *=
-                            compute_pm_taper(r, inv_two_r_s, taper_coeff);
-                    }
-
-                    local_acc_x += force_mag_over_r * m_j * dx;
-                    local_acc_y += force_mag_over_r * m_j * dy;
-                    local_acc_z += force_mag_over_r * m_j * dz;
-
-                    if (use_adaptive_dm) {
-                        double xi_j = d_dm_xi[j];
-                        if (xi_i != 0.0 || xi_j != 0.0) {
-                            double dW_dr_i =
-                                (xi_i != 0.0)
-                                    ? Kernels::cubic_spline_gradient(r, eps_i)
-                                    : 0.0;
-                            double dW_dr_j =
-                                (xi_j != 0.0)
-                                    ? Kernels::cubic_spline_gradient(r, eps_j)
-                                    : 0.0;
-
-                            double corr_over_r =
-                                -0.5 * (G / m_i) *
-                                (m_i * xi_i * dW_dr_i + m_j * xi_j * dW_dr_j) /
-                                r;
-
-                            local_acc_x += corr_over_r * dx;
-                            local_acc_y += corr_over_r * dy;
-                            local_acc_z += corr_over_r * dz;
-                        }
-                    }
-                });
-
-            // Evaluate against Gas Tree
-            if (n_gas > 0) {
                 LBVH::traverse(
-                    d_gas_bvh, d_gas_px, d_gas_py, d_gas_pz, p1_x, p1_y, p1_z,
+                    src.bvh, src.px, src.py, src.pz, p1_x, p1_y, p1_z,
                     search_sq, domain_size,
                     [=, &local_acc_x, &local_acc_y, &local_acc_z](
                         int j, double dx, double dy, double dz, double r2) {
                         if (r2 > search_sq) return;
 
                         double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                        double m_j = d_gas_m[j];
+                        double m_j = src_m[j];
 
                         double eps_j = epsilon;
-                        if (use_adaptive) {
-                            eps_j = d_gas_h[j];
-                            if (eps_j < eps_min) eps_j = eps_min;
-                            if (eps_j > eps_max) eps_j = eps_max;
+                        if (src.use_adaptive) {
+                            eps_j = std::clamp(src_h[j], eps_min, eps_max);
                         }
+
                         double dphi_dr =
-                            (use_adaptive || use_adaptive_dm)
+                            use_sym_eps
                                 ? 0.5 *
                                       (Kernels::gravity_derivatives(r, eps_i) +
                                        Kernels::gravity_derivatives(r, eps_j))
                                 : Kernels::gravity_derivatives(r, epsilon);
-                        double force_mag_over_r = G * dphi_dr / r;
 
+                        double force_mag_over_r = G * dphi_dr / r;
                         if (use_pm) {
                             force_mag_over_r *=
                                 compute_pm_taper(r, inv_two_r_s, taper_coeff);
@@ -1085,244 +1026,66 @@ void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
                         local_acc_x += force_mag_over_r * m_j * dx;
                         local_acc_y += force_mag_over_r * m_j * dy;
                         local_acc_z += force_mag_over_r * m_j * dz;
+
+                        if (apply_gradh_corr) {
+                            double xi_j = src_xi[j];
+                            if (xi_i != 0.0 || xi_j != 0.0) {
+                                double dW_dr_i =
+                                    (xi_i != 0.0)
+                                        ? Kernels::cubic_spline_gradient(r,
+                                                                         eps_i)
+                                        : 0.0;
+                                double dW_dr_j =
+                                    (xi_j != 0.0)
+                                        ? Kernels::cubic_spline_gradient(r,
+                                                                         eps_j)
+                                        : 0.0;
+
+                                double corr_over_r = -0.5 * (G / m_i) *
+                                                     (m_i * xi_i * dW_dr_i +
+                                                      m_j * xi_j * dW_dr_j) /
+                                                     r;
+
+                                local_acc_x += corr_over_r * dx;
+                                local_acc_y += corr_over_r * dy;
+                                local_acc_z += corr_over_r * dz;
+                            }
+                        }
                     });
             }
 
-            d_dm_ax[i] += local_acc_x;
-            d_dm_ay[i] += local_acc_y;
-            d_dm_az[i] += local_acc_z;
-        }
-    }
-
-    // STAGE 2: Target = Gas, Trees = Gas + DM
-    if (n_gas > 0) {
-#pragma omp parallel for schedule(dynamic, 64)
-        for (size_t k = 0; k < n_gas_active; ++k) {
-            size_t i = d_gas_active_idx[k];
-            double p1_x = d_gas_px[i], p1_y = d_gas_py[i], p1_z = d_gas_pz[i];
-            double local_acc_x = 0.0, local_acc_y = 0.0, local_acc_z = 0.0;
-            double eps_i = epsilon;
-            if (use_adaptive) {
-                eps_i = d_gas_h[i];
-                if (eps_i < eps_min) eps_i = eps_min;
-                if (eps_i > eps_max) eps_i = eps_max;
-            }
-            double m_i = d_gas_m[i];
-            double xi_i = d_gas_xi[i];
-
-            LBVH::traverse(
-                d_gas_bvh, d_gas_px, d_gas_py, d_gas_pz, p1_x, p1_y, p1_z,
-                search_sq, domain_size,
-                [=, &local_acc_x, &local_acc_y, &local_acc_z](
-                    int j, double dx, double dy, double dz, double r2) {
-                    if (r2 > search_sq) return;
-
-                    double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                    double m_j = d_gas_m[j];
-                    double eps_j = d_gas_h[j];
-
-                    double dphi_dr;
-                    if (use_adaptive) {
-                        if (eps_j < eps_min) eps_j = eps_min;
-                        if (eps_j > eps_max) eps_j = eps_max;
-                        dphi_dr =
-                            0.5 * (Kernels::gravity_derivatives(r, eps_i) +
-                                   Kernels::gravity_derivatives(r, eps_j));
-                    } else {
-                        dphi_dr = Kernels::gravity_derivatives(r, epsilon);
-                    }
-                    double force_mag_over_r = G * dphi_dr / r;
-
-                    if (use_pm) {
-                        force_mag_over_r *=
-                            compute_pm_taper(r, inv_two_r_s, taper_coeff);
-                    }
-
-                    local_acc_x += force_mag_over_r * m_j * dx;
-                    local_acc_y += force_mag_over_r * m_j * dy;
-                    local_acc_z += force_mag_over_r * m_j * dz;
-
-                    // Price & Monaghan (2007) adaptive softening correction
-                    if (use_adaptive) {
-                        double xi_j = d_gas_xi[j];
-                        if (xi_i != 0.0 || xi_j != 0.0) {
-                            double dW_dr_i =
-                                (xi_i != 0.0)
-                                    ? Kernels::cubic_spline_gradient(r, eps_i)
-                                    : 0.0;
-                            double dW_dr_j =
-                                (xi_j != 0.0)
-                                    ? Kernels::cubic_spline_gradient(r, eps_j)
-                                    : 0.0;
-
-                            double corr_over_r =
-                                -0.5 * (G / m_i) *
-                                (m_i * xi_i * dW_dr_i + m_j * xi_j * dW_dr_j) /
-                                r;
-
-                            local_acc_x += corr_over_r * dx;
-                            local_acc_y += corr_over_r * dy;
-                            local_acc_z += corr_over_r * dz;
-                        }
-                    }
-                });
-
-            // Evaluate against DM Tree
-            if (n_dm > 0) {
-                LBVH::traverse(
-                    d_dm_bvh, d_dm_px, d_dm_py, d_dm_pz, p1_x, p1_y, p1_z,
-                    search_sq, domain_size,
-                    [=, &local_acc_x, &local_acc_y, &local_acc_z](
-                        int j, double dx, double dy, double dz, double r2) {
-                        if (r2 > search_sq) return;
-
-                        double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                        double m_j = d_dm_m[j];
-
-                        double eps_j = epsilon;
-                        if (use_adaptive_dm) {
-                            eps_j = d_dm_h[j];
-                            if (eps_j < eps_min) eps_j = eps_min;
-                            if (eps_j > eps_max) eps_j = eps_max;
-                        }
-                        double dphi_dr =
-                            (use_adaptive || use_adaptive_dm)
-                                ? 0.5 *
-                                      (Kernels::gravity_derivatives(r, eps_i) +
-                                       Kernels::gravity_derivatives(r, eps_j))
-                                : Kernels::gravity_derivatives(r, epsilon);
-                        double force_mag_over_r = G * dphi_dr / r;
-
-                        if (use_pm) {
-                            force_mag_over_r *=
-                                compute_pm_taper(r, inv_two_r_s, taper_coeff);
-                        }
-
-                        local_acc_x += force_mag_over_r * m_j * dx;
-                        local_acc_y += force_mag_over_r * m_j * dy;
-                        local_acc_z += force_mag_over_r * m_j * dz;
-                    });
-            }
-
-            d_gas_ax[i] += local_acc_x;
-            d_gas_ay[i] += local_acc_y;
-            d_gas_az[i] += local_acc_z;
+            target.ax[i] += local_acc_x;
+            target.ay[i] += local_acc_y;
+            target.az[i] += local_acc_z;
         }
     }
 }
 #endif
 
-namespace {
-double calculate_max_acceleration(const ParticleSystem& dm) {
-    double local_max = 1e-9;
-    const size_t n = dm.num_particles;
-    const double* ax = dm.acc_x.data();
-    const double* ay = dm.acc_y.data();
-    const double* az = dm.acc_z.data();
-
-#pragma omp parallel for reduction(max : local_max) schedule(static)
-    for (size_t i = 0; i < n; ++i) {
-        double accel_sq = ax[i] * ax[i] + ay[i] * ay[i] + az[i] * az[i];
-        local_max = (accel_sq > local_max) ? accel_sq : local_max;
-    }
-
-    return std::sqrt(local_max);
-}
-
-double calculate_max_acceleration(const GasParticleSystem& gas) {
-    double local_max = 1e-9;
-    const size_t n = gas.num_particles;
-    const double* ax = gas.acc_x.data();
-    const double* ay = gas.acc_y.data();
-    const double* az = gas.acc_z.data();
-
-#pragma omp parallel for reduction(max : local_max) schedule(static)
-    for (size_t i = 0; i < n; ++i) {
-        double accel_sq = ax[i] * ax[i] + ay[i] * ay[i] + az[i] * az[i];
-        local_max = (accel_sq > local_max) ? accel_sq : local_max;
-    }
-    return std::sqrt(local_max);
-}
-}  // namespace
-
 double GravitySolver::get_timestep(const ParticleSystem& dm,
                                    const GasParticleSystem& gas,
+                                   const StarParticleSystem& stars,
                                    const Config& config) const {
-    if (dm.num_particles == 0 && gas.num_particles == 0)
-        return std::numeric_limits<double>::infinity();
-
     const double eps_min = softening_length;
-    const double eps_max = config.use_PM
+    const double eps_max = config.use_pm
                                ? std::sqrt(config.cutoff_radius_squared)
                                : std::numeric_limits<double>::infinity();
+    const double eta = config.gravity_accuracy_eta;
 
-    double dt_min = std::numeric_limits<double>::infinity();
+    double dt_min = compute_species_timestep(
+        dm.num_particles, dm.acc_x.data(), dm.acc_y.data(), dm.acc_z.data(),
+        dm.h.data(), config.use_adaptive_softening_dm, eps_min, eps_max, eta);
 
-    // DM
-    if (dm.num_particles > 0) {
-        if (!config.use_adaptive_softening_dm) {
-            double a_dm_max = calculate_max_acceleration(dm);
-            double dt_dm = std::sqrt(
-                (2.0 * config.gravity_accuracy_eta * eps_min) / a_dm_max);
-            dt_min = std::min(dt_min, dt_dm);
-        } else {
-            double max_a_over_eps = 1e-9;
-            const size_t n = dm.num_particles;
-            const double* ax = dm.acc_x.data();
-            const double* ay = dm.acc_y.data();
-            const double* az = dm.acc_z.data();
-            const double* h = dm.h.data();
+    dt_min = std::min(
+        dt_min, compute_species_timestep(
+                    gas.num_particles, gas.acc_x.data(), gas.acc_y.data(),
+                    gas.acc_z.data(), gas.h.data(),
+                    config.use_adaptive_softening_gas, eps_min, eps_max, eta));
 
-#pragma omp parallel for reduction(max : max_a_over_eps) schedule(static)
-            for (size_t i = 0; i < n; ++i) {
-                double eps_i = h[i];
-                if (eps_i < eps_min) eps_i = eps_min;
-                if (eps_i > eps_max) eps_i = eps_max;
-
-                double a_mag =
-                    std::sqrt(ax[i] * ax[i] + ay[i] * ay[i] + az[i] * az[i]);
-                double ratio = a_mag / eps_i;
-                if (ratio > max_a_over_eps) max_a_over_eps = ratio;
-            }
-
-            double dt_dm =
-                std::sqrt((2.0 * config.gravity_accuracy_eta) / max_a_over_eps);
-            dt_min = std::min(dt_min, dt_dm);
-        }
-    }
-
-    // Gas
-    if (gas.num_particles > 0) {
-        if (!config.use_adaptive_softening) {
-            double a_gas_max = calculate_max_acceleration(gas);
-            double dt_gas = std::sqrt(
-                (2.0 * config.gravity_accuracy_eta * eps_min) / a_gas_max);
-            dt_min = std::min(dt_min, dt_gas);
-        } else {
-            double max_a_over_eps = 1e-9;
-            const size_t n = gas.num_particles;
-            const double* ax = gas.acc_x.data();
-            const double* ay = gas.acc_y.data();
-            const double* az = gas.acc_z.data();
-            const double* h = gas.h.data();
-
-#pragma omp parallel for reduction(max : max_a_over_eps) schedule(static)
-            for (size_t i = 0; i < n; ++i) {
-                double eps_i = h[i];
-                if (eps_i < eps_min) eps_i = eps_min;
-                if (eps_i > eps_max) eps_i = eps_max;
-
-                double a_mag =
-                    std::sqrt(ax[i] * ax[i] + ay[i] * ay[i] + az[i] * az[i]);
-                double ratio = a_mag / eps_i;
-                if (ratio > max_a_over_eps) max_a_over_eps = ratio;
-            }
-
-            double dt_gas =
-                std::sqrt((2.0 * config.gravity_accuracy_eta) / max_a_over_eps);
-            dt_min = std::min(dt_min, dt_gas);
-        }
-    }
+    dt_min = std::min(
+        dt_min, compute_species_timestep(
+                    stars.num_particles, stars.acc_x.data(), stars.acc_y.data(),
+                    stars.acc_z.data(), nullptr, false, eps_min, eps_max, eta));
 
     return dt_min;
 }
@@ -1346,6 +1109,9 @@ void GravitySolver::reset_accels(SimState& state, const Config& config) const {
     std::fill(state.gas.acc_x.begin(), state.gas.acc_x.end(), 0.0);
     std::fill(state.gas.acc_y.begin(), state.gas.acc_y.end(), 0.0);
     std::fill(state.gas.acc_z.begin(), state.gas.acc_z.end(), 0.0);
+    std::fill(state.stars.acc_x.begin(), state.stars.acc_x.end(), 0.0);
+    std::fill(state.stars.acc_y.begin(), state.stars.acc_y.end(), 0.0);
+    std::fill(state.stars.acc_z.begin(), state.stars.acc_z.end(), 0.0);
 }
 
 GravitySolver::GravitySolver() {}

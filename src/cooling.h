@@ -21,7 +21,7 @@ class Cooling {
 
     // Encapsulated state
     CoolingData cooling_data;
-    bool use_table = false;
+    bool table_loaded = false;
 
     // Private helper methods
     void load_cooling_tables(const Config& config);
@@ -30,9 +30,6 @@ class Cooling {
 
     double trilinear_interpolate(const std::vector<double>& data, double z,
                                  double log_nH, double log_T) const;
-
-    double compute_tabulated_cooling(double u_code, double rho_code, double Z,
-                                     double a, const Config& config) const;
 
    public:
     static constexpr int MAX_ITER = 50;
@@ -43,12 +40,10 @@ class Cooling {
                          const Config& config) const;
 
     double solve_cooling_implicit(double u_old, double rho_code, double Z,
-                                  double a, double dt, double u_cutoff,
-                                  double u_floor, const Config& config,
+                                  double a, double dt, double u_floor,
+                                  const Config& config,
                                   int& iterations_taken) const;
 
     // Public interface
     void apply_cooling(GasParticleSystem& gas, const Config& config, double a);
-
-    double get_u_cutoff(double a, const Config& config) const;
 };

@@ -28,6 +28,8 @@ class HDF5Writer {
     void set_attr_bool(H5::H5Object& obj, const char* attr_name, bool value);
     void write_particle_vec(H5::Group& group, const char* dataset_name,
                             const std::vector<double>& vec);
+    void write_particle_vec(H5::Group& group, const char* dataset_name,
+                            const std::vector<uint8_t>& vec);
     void write_particle_vec3d(H5::Group& group, const char* dataset_name,
                               const std::vector<Eigen::Vector3d>& vec);
 

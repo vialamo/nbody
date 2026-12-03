@@ -58,7 +58,11 @@ TimestepInfo SimulationEngine::get_timestep() const {
         uint64_t ti_dm = get_next_sync_ti(
             state.dm.ti_end, state.dm.num_particles, state.dm.ti_global_time);
 
-        ts.ti_macro = std::min(ti_gas, ti_dm);
+        uint64_t ti_stars =
+            get_next_sync_ti(state.stars.ti_end, state.stars.num_particles,
+                             state.stars.ti_global_time);
+
+        ts.ti_macro = std::min({ti_gas, ti_dm, ti_stars});
         ts.dt_macro = ts.ti_macro * config.timebase_to_float;
         return ts;
     }
@@ -66,8 +70,9 @@ TimestepInfo SimulationEngine::get_timestep() const {
     // Get raw physics constraints
     ts.dt_hydro = HydroSolver::get_timestep(state.gas, config);
 
-    if (config.use_PM || config.use_PP) {
-        ts.dt_grav = state.gravity.get_timestep(state.dm, state.gas, config);
+    if (config.use_pm || config.use_pp) {
+        ts.dt_grav = state.gravity.get_timestep(state.dm, state.gas,
+                                                state.stars, config);
     } else {
         ts.dt_grav = std::numeric_limits<double>::infinity();
     }

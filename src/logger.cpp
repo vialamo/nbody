@@ -114,14 +114,14 @@ void Logger::log(const Diagnostics& diag, const Config& conf) {
     if (log_file.is_open()) {
         log_file << diag.cycle << "," << diag.ti_total_time << ","
                  << diag.sim_time << "," << diag.scale_factor << ","
-                 << diag.total_mass_gas << "," << diag.total_mass_dm << ","
-                 << diag.total_momentum_gas.x() << ","
+                 << diag.total_mass_gas << "," << diag.dm_metrics.total_mass
+                 << "," << diag.total_momentum_gas.x() << ","
                  << diag.total_momentum_gas.y() << ","
                  << diag.total_momentum_gas.z() << ","
-                 << diag.total_momentum_dm.x() << ","
-                 << diag.total_momentum_dm.y() << ","
-                 << diag.total_momentum_dm.z() << "," << diag.ke_gas << ","
-                 << diag.ke_dm << "," << diag.ie_gas << ","
+                 << diag.dm_metrics.total_momentum.x << ","
+                 << diag.dm_metrics.total_momentum.y << ","
+                 << diag.dm_metrics.total_momentum.z << "," << diag.ke_gas
+                 << "," << diag.dm_metrics.ke << "," << diag.ie_gas << ","
                  << diag.total_radiated_energy << ","
                  << diag.total_heated_energy << "," << diag.dt_cfl << ","
                  << diag.dt_gravity << "," << diag.dt_cool << ","
@@ -152,7 +152,8 @@ void Logger::log(const Diagnostics& diag, const Config& conf) {
     std::cout << "  [Physics]" << "\n";
     std::cout << "    - Mass Err: " << format_double(diag.mass_err, 1, true)
               << " | Momentum: " << format_double(diag.total_momentum, 1, true)
-              << " | DM Err: " << format_double(diag.dm_energy_err, 1, true)
+              << " | DM Err: "
+              << format_double(diag.dm_metrics.energy_err, 1, true)
               << " | Gas Err: " << format_double(diag.gas_energy_err, 1, true)
               << "\n";
 

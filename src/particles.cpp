@@ -209,7 +209,7 @@ void ParticleSystem::update_particle_timesteps(const Config& config,
         if (a_mag > 0.0) {
             double eps_i = epsilon;
             if (config.use_adaptive_softening_dm) {
-                double eps_max = config.use_PM
+                double eps_max = config.use_pm
                                      ? std::sqrt(config.cutoff_radius_squared)
                                      : std::numeric_limits<double>::infinity();
                 eps_i = std::clamp(h[i], softening_length, eps_max);

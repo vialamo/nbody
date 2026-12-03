@@ -156,6 +156,32 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
             gas.grad_vy[i] = grads.grad_vy;
             gas.grad_vz[i] = grads.grad_vz;
 
+            if (config.enable_metal_diffusion && !ill_conditioned &&
+                gas.rho[i] > config.density_floor) {
+                const double div_v =
+                    grads.grad_vx.x() + grads.grad_vy.y() + grads.grad_vz.z();
+                const double s_xx = grads.grad_vx.x() - div_v / 3.0;
+                const double s_yy = grads.grad_vy.y() - div_v / 3.0;
+                const double s_zz = grads.grad_vz.z() - div_v / 3.0;
+                const double s_xy =
+                    0.5 * (grads.grad_vx.y() + grads.grad_vy.x());
+                const double s_xz =
+                    0.5 * (grads.grad_vx.z() + grads.grad_vz.x());
+                const double s_yz =
+                    0.5 * (grads.grad_vy.z() + grads.grad_vz.y());
+
+                const double s_norm = std::sqrt(
+                    2.0 * (s_xx * s_xx + s_yy * s_yy + s_zz * s_zz +
+                           2.0 * (s_xy * s_xy + s_xz * s_xz + s_yz * s_yz)));
+                const double h_tilde_sq =
+                    std::pow(gas.mass[i] / gas.rho[i], 2.0 / 3.0);
+
+                gas.diff_coeff[i] =
+                    config.metal_diffusion_coeff * s_norm * h_tilde_sq;
+            } else {
+                gas.diff_coeff[i] = 0.0;
+            }
+
             if (ill_conditioned) {
                 step_ill_conditioned++;
             }
@@ -260,6 +286,14 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     if (!face.is_valid) return;
                     if (face.used_sph_fallback) step_sph_fallbacks++;
 
+                    // Enforce EOS
+                    double p_eos_L = Thermodynamics::get_eos_pressure_code(
+                        face.rho_L, a, config);
+                    double p_eos_R = Thermodynamics::get_eos_pressure_code(
+                        face.rho_R, a, config);
+                    face.p_L = std::max(face.p_L, p_eos_L);
+                    face.p_R = std::max(face.p_R, p_eos_R);
+
 #ifdef USE_MIDPOINT_QUADRATURE
                     double fraction_i = 0.5;
 #else
@@ -331,6 +365,36 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     double dt_i = gas.ti_step[i] * config.timebase_to_float;
                     double dt_j = gas.ti_step[j] * config.timebase_to_float;
                     double dt_int = std::min(dt_i, dt_j);
+
+                    if (config.enable_metal_diffusion) {
+                        const double D_i = gas.diff_coeff[i];
+                        const double D_j = gas.diff_coeff[j];
+                        const double dZ = gas.metal_frac[j] - gas.metal_frac[i];
+
+                        if (D_i > 0.0 && D_j > 0.0 && dZ != 0.0) {
+                            const double D_ij = (2.0 * D_i * D_j) / (D_i + D_j);
+                            const double rho_ij = 0.5 * (p_i.rho + p_j.rho);
+                            const double area_dot_r = std::max(
+                                0.0,
+                                face.area_vec.dot(Eigen::Vector3d(dx, dy, dz)));
+
+                            double dM_Z =
+                                D_ij * rho_ij * (area_dot_r / r2) * dZ * dt_int;
+
+                            // Stability cap to prevent overshooting
+                            const double max_dM_Z = 0.25 *
+                                                    ((p_i.mass * p_j.mass) /
+                                                     (p_i.mass + p_j.mass)) *
+                                                    std::abs(dZ);
+                            dM_Z =
+                                std::max(-max_dM_Z, std::min(dM_Z, max_dM_Z));
+
+#pragma omp atomic
+                            gas.hydro_dM_Z[i] += dM_Z;
+#pragma omp atomic
+                            gas.hydro_dM_Z[j] -= dM_Z;
+                        }
+                    }
 
 #pragma omp atomic
                     gas.hydro_dv_x[i] -= (Force_mom.x() / p_i.mass) * dt_int;

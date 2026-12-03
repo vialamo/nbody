@@ -58,45 +58,42 @@ void Diagnostics::reset_accumulators() {
     accumulated_cycles = 0;
 }
 
-void Diagnostics::compute_dm_metrics(const ParticleSystem& dm) {
+void Diagnostics::compute_collisionless_metrics(const ConstParticleView& p,
+                                                SpeciesMetrics& out) {
     double sum_mass = 0.0, sum_px = 0.0, sum_py = 0.0, sum_pz = 0.0;
-    double k_dm_code = 0.0;
+    double k_code = 0.0;
 
-#pragma omp parallel for reduction(+ : sum_mass, sum_px, sum_py, sum_pz, \
-                                       k_dm_code)
-    for (size_t i = 0; i < dm.num_particles; ++i) {
-        double m = dm.mass[i];
-        double vx = dm.vel_x[i];
-        double vy = dm.vel_y[i];
-        double vz = dm.vel_z[i];
+#pragma omp parallel for reduction(+ : sum_mass, sum_px, sum_py, sum_pz, k_code)
+    for (size_t i = 0; i < p.num_particles; ++i) {
+        double m = p.mass[i];
+        double vx = p.vel_x[i];
+        double vy = p.vel_y[i];
+        double vz = p.vel_z[i];
 
         sum_mass += m;
         sum_px += m * vx;
         sum_py += m * vy;
         sum_pz += m * vz;
-        k_dm_code += 0.5 * m * (vx * vx + vy * vy + vz * vz);
+        k_code += 0.5 * m * (vx * vx + vy * vy + vz * vz);
     }
 
-    this->total_mass_dm = sum_mass;
-    this->total_momentum_dm = {sum_px, sum_py, sum_pz};
-    this->ke_dm = k_dm_code;
+    out.total_mass = sum_mass;
+    out.total_momentum = {sum_px, sum_py, sum_pz};
+    out.ke = k_code;
 
-    // Evaluate DM Energy Error
-    if (!dm_energy_initialized) {
-        initial_dm_energy = ke_dm;
-        dm_energy_initialized = true;
+    if (!out.energy_initialized) {
+        out.initial_energy = k_code;
+        out.energy_initialized = true;
     }
 
-    double delta_ke_dm = ke_dm - initial_dm_energy;
-    double dm_absolute_error =
-        delta_ke_dm - dm.budget.gravitational_work + dm.budget.expansion_work;
+    double delta_ke = k_code - out.initial_energy;
+    double abs_err = delta_ke - p.budget->gravitational_work +
+                     p.budget->expansion_work - p.budget->sf_ke_transfer;
 
-    double denominator =
-        (initial_dm_energy > MIN_ENERGY_EPS) ? initial_dm_energy : ke_dm;
+    double denom =
+        (out.initial_energy > MIN_ENERGY_EPS) ? out.initial_energy : k_code;
 
-    this->dm_energy_err = (denominator > MIN_ENERGY_EPS)
-                              ? std::abs(dm_absolute_error / denominator)
-                              : 0.0;
+    out.energy_err = (denom > MIN_ENERGY_EPS) ? std::abs(abs_err / denom) : 0.0;
 }
 
 double Diagnostics::calculate_hydro_energy_error(double current_energy,
@@ -109,7 +106,8 @@ double Diagnostics::calculate_hydro_energy_error(double current_energy,
     double delta_e = current_energy - initial_gas_energy;
     double absolute_error = delta_e - budget.gravitational_work +
                             budget.expansion_work + budget.radiated -
-                            budget.photoheated;
+                            budget.photoheated - budget.sf_ke_transfer +
+                            budget.sf_thermal_loss - budget.sn_feedback_energy;
     double denominator = std::abs(initial_gas_energy);
 
     return (denominator > MIN_ENERGY_EPS) ? absolute_error / denominator
@@ -212,17 +210,28 @@ void Diagnostics::update_physics(const SimState& state, const TimestepInfo& ts,
     this->dt_final = ts.dt_macro;
     this->softening_length = state.gravity.softening_length;
 
-    // Compute Independent Physics Domains
-    compute_dm_metrics(state.dm);
-
-    // Compute Solver-Specific Hydro Metrics
+    compute_collisionless_metrics(state.dm.const_view(), dm_metrics);
+    compute_collisionless_metrics(state.stars.const_view(), star_metrics);
     compute_gas_metrics(state.gas, config);
 
     // Global System Error Metrics
-    this->total_momentum = (total_momentum_dm + total_momentum_gas).norm();
+    double total_momentum_x = dm_metrics.total_momentum.x +
+                              star_metrics.total_momentum.x +
+                              total_momentum_gas.x();
+    double total_momentum_y = dm_metrics.total_momentum.y +
+                              star_metrics.total_momentum.y +
+                              total_momentum_gas.y();
+    double total_momentum_z = dm_metrics.total_momentum.z +
+                              star_metrics.total_momentum.z +
+                              total_momentum_gas.z();
+    this->total_momentum = std::sqrt(total_momentum_x * total_momentum_x +
+                                     total_momentum_y * total_momentum_y +
+                                     total_momentum_z * total_momentum_z);
 
     if (initial_mass == 0.0) {
-        initial_mass = total_mass_dm + total_mass_gas;
+        initial_mass =
+            dm_metrics.total_mass + star_metrics.total_mass + total_mass_gas;
     }
-    this->mass_err = total_mass_dm + total_mass_gas - initial_mass;
+    this->mass_err = dm_metrics.total_mass + star_metrics.total_mass +
+                     total_mass_gas - initial_mass;
 }

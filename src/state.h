@@ -7,6 +7,9 @@
 #include "gravity.h"
 #include "particles.h"
 #include "pm.h"
+#include "star.h"
+#include "star_formation.h"
+#include "stellar_feedback.h"
 #include "types.h"
 
 struct SimState {
@@ -17,9 +20,20 @@ struct SimState {
 
     ParticleSystem dm;
     GasParticleSystem gas;
+    StarParticleSystem stars;
     Cooling cooling;
     PM pm;
     GravitySolver gravity;
+    StarFormation star_formation;
+    StellarFeedback stellar_feedback;
 
-    SimState(const Config& config);
+    SimState(const Config& config)
+        : dm(config),
+          gas(config),
+          stars(config),
+          cooling(config),
+          pm(config),
+          gravity(),
+          star_formation(config),
+          stellar_feedback(config) {}
 };

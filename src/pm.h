@@ -65,6 +65,8 @@ class PM {
 
     PM(const Config& config);
     ~PM();
+    PM(const PM&) = delete;
+    PM& operator=(const PM&) = delete;
 
     // Splats particle masses onto a grid and caches the interpolation weights
     void bin_and_assign_mass(SimState& state, const Config& config);

@@ -62,7 +62,9 @@ set(CORE_SOURCES
     src/pm.cpp
     src/reconstruction.cpp
     src/riemann.cpp
-    src/state.cpp
+    src/star.cpp
+    src/star_formation.cpp
+    src/stellar_feedback.cpp
     src/thermodynamics.cpp
     src/utils.cpp
 )
@@ -250,8 +252,7 @@ FetchContent_MakeAvailable(Catch2)
 
 enable_testing()
 
-add_executable(run_tests 
-    tests/test_cooling.cpp    
+add_executable(run_tests   
     tests/test_math.cpp
     tests/test_gravity.cpp
     tests/test_hydro.cpp

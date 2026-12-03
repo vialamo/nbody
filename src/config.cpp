@@ -83,7 +83,7 @@ void Config::compute_derived_data() {
     cell_size = domain_size_1d / mesh_size_1d;
     cell_volume = cell_size * cell_size * cell_size;
     omega_dm = omega_m - omega_baryon;
-    cutoff_radius_cells = cutoff_radius_factor * PM_smoothing_cells;
+    cutoff_radius_cells = cutoff_radius_factor * pm_smoothing_cells;
     cutoff_radius = cutoff_radius_cells * cell_size;
     cutoff_radius_squared = cutoff_radius * cutoff_radius;
 
@@ -109,6 +109,10 @@ void Config::compute_derived_data() {
     // Snap to the nearest lower power of 2
     fixed_dt = std::pow(2.0, std::floor(std::log2(raw_fixed_dt)));
     timebase_to_float = fixed_dt / static_cast<double>(TimeConstants::TIMEBASE);
+
+    double total_gas_mass = total_mass * (omega_baryon / omega_m);
+    mean_gas_density_code =
+        total_gas_mass / (domain_size.x * domain_size.y * domain_size.z);
 
     init_derived_units();
 }
@@ -143,16 +147,16 @@ void Config::load(const std::string& filename) {
         "gravity", "comoving_softening_factor", comoving_softening_factor);
     softening_cap_a = config_file.get_double(
         "gravity", "softening_cap_scale_factor", softening_cap_a);
-    use_adaptive_softening = config_file.get_bool(
-        "gravity", "use_adaptive_softening", use_adaptive_softening);
+    use_adaptive_softening_gas = config_file.get_bool(
+        "gravity", "use_adaptive_softening_gas", use_adaptive_softening_gas);
     use_adaptive_softening_dm = config_file.get_bool(
         "gravity", "use_adaptive_softening_dm", use_adaptive_softening_dm);
-    use_PM = config_file.get_bool("gravity", "use_pm", use_PM);
-    use_PP = config_file.get_bool("gravity", "use_pp", use_PP);
+    use_pm = config_file.get_bool("gravity", "use_pm", use_pm);
+    use_pp = config_file.get_bool("gravity", "use_pp", use_pp);
     cutoff_radius_factor = config_file.get_double(
         "gravity", "cutoff_radius_factor", cutoff_radius_factor);
-    PM_smoothing_cells = config_file.get_double("gravity", "pm_smoothing_cells",
-                                                PM_smoothing_cells);
+    pm_smoothing_cells = config_file.get_double("gravity", "pm_smoothing_cells",
+                                                pm_smoothing_cells);
 
     std::string ics_str = config_file.get(
         "initial_conditions", "setup", InitialConfig::to_string(initial_setup));
@@ -161,8 +165,6 @@ void Config::load(const std::string& filename) {
         config_file.get_bool("initial_conditions", "use_glass", use_glass);
     fixed_ics =
         config_file.get_bool("initial_conditions", "fixed_ics", fixed_ics);
-    invert_phases = config_file.get_bool("initial_conditions", "invert_phases",
-                                         invert_phases);
     initial_gas_temperature_k = config_file.get_double(
         "initial_conditions", "initial_gas_temp_k", initial_gas_temperature_k);
     seed_metallicity_solar = config_file.get_double(
@@ -191,27 +193,68 @@ void Config::load(const std::string& filename) {
         "hydro", "pairwise_limiter_psi1", pairwise_limiter_psi1);
     pairwise_limiter_psi2 = config_file.get_double(
         "hydro", "pairwise_limiter_psi2", pairwise_limiter_psi2);
+    enable_metal_diffusion = config_file.get_bool(
+        "hydro", "enable_metal_diffusion", enable_metal_diffusion);
+    metal_diffusion_coeff = config_file.get_double(
+        "hydro", "metal_diffusion_coeff", metal_diffusion_coeff);
 
     gamma = config_file.get_double("thermodynamics", "gamma", gamma);
     primordial_mu = config_file.get_double("thermodynamics", "primordial_mu",
                                            primordial_mu);
     temp_floor_k =
         config_file.get_double("thermodynamics", "temp_floor_k", temp_floor_k);
-    jeans_resolution_factor = config_file.get_double(
-        "thermodynamics", "jeans_resolution_factor", jeans_resolution_factor);
     dual_energy_threshold = config_file.get_double(
         "thermodynamics", "dual_energy_threshold", dual_energy_threshold);
     entropy_switch_akin = config_file.get_double(
         "thermodynamics", "entropy_switch_alpha_kin", entropy_switch_akin);
     entropy_switch_agrav = config_file.get_double(
         "thermodynamics", "entropy_switch_alpha_grav", entropy_switch_agrav);
+    use_effective_eos = config_file.get_bool(
+        "thermodynamics", "use_effective_eos", use_effective_eos);
+    eos_gamma =
+        config_file.get_double("thermodynamics", "eos_gamma", eos_gamma);
+    eos_temp_k =
+        config_file.get_double("thermodynamics", "eos_temp_k", eos_temp_k);
+    eos_mu = config_file.get_double("thermodynamics", "eos_mu", eos_mu);
+    eos_density_threshold_cgs =
+        config_file.get_double("thermodynamics", "eos_density_threshold_cgs",
+                               eos_density_threshold_cgs);
+    eos_overdensity_threshold =
+        config_file.get_double("thermodynamics", "eos_overdensity_threshold",
+                               eos_overdensity_threshold);
 
     enable_cooling =
         config_file.get_bool("cooling", "enable_cooling", enable_cooling);
-    cooling_cutoff_k =
-        config_file.get_double("cooling", "cooling_cutoff_k", cooling_cutoff_k);
     cooling_table_path =
         config_file.get("cooling", "cooling_table_path", cooling_table_path);
+
+    enable_star_formation = config_file.get_bool(
+        "stars", "enable_star_formation", enable_star_formation);
+    sf_density_threshold_cgs = config_file.get_double(
+        "stars", "sf_density_threshold_cgs", sf_density_threshold_cgs);
+    sf_overdensity_threshold = config_file.get_double(
+        "stars", "sf_overdensity_threshold", sf_overdensity_threshold);
+    sf_max_temp_k =
+        config_file.get_double("stars", "sf_max_temp_k", sf_max_temp_k);
+    sf_efficiency =
+        config_file.get_double("stars", "sf_efficiency", sf_efficiency);
+    sf_require_converging_flow = config_file.get_bool(
+        "stars", "sf_require_converging_flow", sf_require_converging_flow);
+
+    enable_sn_feedback =
+        config_file.get_bool("stars", "enable_sn_feedback", enable_sn_feedback);
+    sn_delay_myr =
+        config_file.get_double("stars", "sn_delay_myr", sn_delay_myr);
+    sn_delta_t_k =
+        config_file.get_double("stars", "sn_delta_t_k", sn_delta_t_k);
+    sn_f_th = config_file.get_double("stars", "sn_f_th", sn_f_th);
+    sn_energy_per_msun_erg = config_file.get_double(
+        "stars", "sn_energy_per_msun_erg", sn_energy_per_msun_erg);
+    sn_mu_ionized =
+        config_file.get_double("stars", "sn_mu_ionized", sn_mu_ionized);
+
+    sn_metal_yield =
+        config_file.get_double("stars", "sn_metal_yield", sn_metal_yield);
 
     max_dt_dynamical_factor = config_file.get_double(
         "time", "max_dt_dynamical_factor", max_dt_dynamical_factor);

@@ -1,16 +1,8 @@
 #include "thermodynamics.h"
 
+#include "constants.h"
 #include "gas.h"
 #include "integrator.h"
-
-namespace {
-inline double get_jeans_pressure_floor(double rho, double h, double a,
-                                       const Config& config) {
-    const double N_J = config.jeans_resolution_factor;
-    const double G_eff = config.G / (a * a * a);
-    return (N_J * N_J) / (M_PI * config.gamma) * G_eff * (rho * rho) * (h * h);
-}
-}  // namespace
 
 namespace Thermodynamics {
 void initialize_primitive_variables(GasParticleSystem& gas,
@@ -54,6 +46,39 @@ void initialize_primitive_variables(GasParticleSystem& gas,
     gas.budget.photoheated += step_floor_heating;
 }
 
+double get_eos_pressure_code(double rho_code, double a, const Config& config) {
+    if (!config.use_effective_eos || rho_code <= 0.0) return 0.0;
+
+    // Cosmological overdensity check (protects high-z IGM)
+    if (config.mean_gas_density_code > 0.0 &&
+        (rho_code / config.mean_gas_density_code) <
+            config.eos_overdensity_threshold) {
+        return 0.0;
+    }
+
+    // Physical hydrogen number density check
+    const double a3 = a * a * a;
+    const double nH_cgs = rho_code *
+                          (config.unit_density_cgs * Constants::X_MASS_FRAC) /
+                          (Constants::M_P_CGS * a3);
+
+    if (nH_cgs < config.eos_density_threshold_cgs) return 0.0;
+
+    // Polytropic effective temperature
+    const double ratio = nH_cgs / config.eos_density_threshold_cgs;
+    const double T_eos_eff =
+        config.eos_temp_k * std::pow(ratio, config.eos_gamma - 1.0);
+
+    // Convert to comoving code pressure
+    const double v_unit_sq =
+        config.unit_velocity_cgs * config.unit_velocity_cgs;
+    const double p_eos_code =
+        rho_code * (Constants::K_B_CGS * T_eos_eff) /
+        (config.eos_mu * Constants::M_P_CGS * v_unit_sq * a * a);
+
+    return p_eos_code;
+}
+
 void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
                                  double a) {
     if (gas.num_particles == 0) return;
@@ -90,10 +115,10 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
         // Enforce the thermodynamic floor on the predicted state
         if (u_pred < u_floor) u_pred = u_floor;
 
-        double p_pred = gamma_minus_1 * gas.rho[i] * u_pred;
-        double p_jeans =
-            get_jeans_pressure_floor(gas.rho[i], gas.min_h_cap, a, config);
-        gas.pressure_pred[i] = std::max(p_pred, p_jeans);
+        gas.pressure_pred[i] = gamma_minus_1 * gas.rho[i] * u_pred;
+        double p_eos =
+            Thermodynamics::get_eos_pressure_code(gas.rho[i], a, config);
+        gas.pressure_pred[i] = std::max(gas.pressure_pred[i], p_eos);
     }
 }
 
@@ -193,6 +218,8 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
     // Finalize Entropy and Pressure to match internal energy
     gas.entropy[i] = gamma_minus_1 * gas.u[i] / std::pow(rho, gamma_minus_1);
     gas.pressure[i] = gamma_minus_1 * rho * gas.u[i];
+    double p_eos = Thermodynamics::get_eos_pressure_code(gas.rho[i], a, config);
+    gas.pressure[i] = std::max(gas.pressure[i], p_eos);
 }
 
 void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double a,
@@ -218,6 +245,8 @@ void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double a,
     gas.entropy[i] =
         gamma_minus_1 * gas.u[i] / std::pow(gas.rho[i], gamma_minus_1);
     gas.pressure[i] = gamma_minus_1 * gas.rho[i] * gas.u[i];
+    double p_eos = Thermodynamics::get_eos_pressure_code(gas.rho[i], a, config);
+    gas.pressure[i] = std::max(gas.pressure[i], p_eos);
 }
 
 }  // namespace Thermodynamics

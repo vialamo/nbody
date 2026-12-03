@@ -28,6 +28,8 @@ void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double a,
 double get_u_floor(double a, const Config& config);
 double get_pressure_floor(double a, const Config& config);
 
+double get_eos_pressure_code(double rho_code, double a, const Config& config);
+
 // Conversion helpers
 inline double get_temp_from_internal_energy(double u_code, double a,
                                             const Config& config) {

@@ -67,7 +67,7 @@ std::vector<double> read_hdf5_attribute(const H5::H5File& file,
 
 void Cooling::load_cooling_tables(const Config& config) {
     if (config.cooling_table_path.empty() || !config.enable_cooling) {
-        use_table = false;
+        table_loaded = false;
         return;
     }
 
@@ -144,7 +144,7 @@ void Cooling::load_cooling_tables(const Config& config) {
         }
 
         file.close();
-        use_table = true;
+        table_loaded = true;
         std::cout << "Successfully loaded HM2012 cooling tables: "
                   << config.cooling_table_path << std::endl;
         std::cout << "Grid Dimensions [z, rho, T]: [" << cooling_data.Nz << ", "
@@ -154,10 +154,10 @@ void Cooling::load_cooling_tables(const Config& config) {
     } catch (const H5::Exception& e) {
         std::cerr << "HDF5 Error loading cooling tables: " << e.getDetailMsg()
                   << std::endl;
-        use_table = false;
+        table_loaded = false;
     } catch (const std::exception& e) {
         std::cerr << "Error loading cooling tables: " << e.what() << std::endl;
-        use_table = false;
+        table_loaded = false;
     }
 }
 
@@ -231,9 +231,10 @@ double Cooling::trilinear_interpolate(const std::vector<double>& data, double z,
     return interpolated_value;
 }
 
-double Cooling::compute_tabulated_cooling(double u_code, double rho_code,
-                                          double Z, double a,
-                                          const Config& config) const {
+double Cooling::compute_du_dt(double u_code, double rho_code, double Z,
+                              double a, const Config& config) const {
+    if (!table_loaded) return 0.0;
+
     // Values for the axes
     double T_kelvin =
         Thermodynamics::get_temp_from_internal_energy(u_code, a, config);
@@ -275,44 +276,9 @@ double Cooling::compute_tabulated_cooling(double u_code, double rho_code,
     return heating_code - cooling_code;
 }
 
-double Cooling::compute_du_dt(double u_code, double rho_code, double Z,
-                              double a, const Config& config) const {
-    if (use_table) {
-        return compute_tabulated_cooling(u_code, rho_code, Z, a, config);
-    } else {
-        double T =
-            Thermodynamics::get_temp_from_internal_energy(u_code, a, config);
-
-        // Convert code density to CGS
-        double rho_cgs = (rho_code * config.unit_density_cgs) / (a * a * a);
-
-        // Number density (n_e = n_i = n)
-        double n = rho_cgs / (config.primordial_mu * Constants::M_P_CGS);
-
-        // Bremsstrahlung specific energy loss rate (erg / g / s)
-        double lambda_cgs = 1.4e-27 * std::sqrt(T) * n * n;
-        double du_dt_cgs = -lambda_cgs / rho_cgs;
-
-        // Convert back to code units
-        return (du_dt_cgs * config.cooling_conversion_factor) / (a * a);
-    }
-}
-
-double Cooling::get_u_cutoff(double a, const Config& config) const {
-    if (use_table) {
-        // Tables inherently handle physics, so they only stop at the absolute
-        // floor
-        return Thermodynamics::get_u_floor(a, config);
-    } else {
-        // Analytical model stops radiating at the cutoff
-        return Thermodynamics::get_internal_energy_from_temp(
-            config.cooling_cutoff_k, a, config);
-    }
-}
-
 double Cooling::solve_cooling_implicit(double u_old, double rho_code, double Z,
-                                       double a, double dt, double u_cutoff,
-                                       double u_floor, const Config& config,
+                                       double a, double dt, double u_floor,
+                                       const Config& config,
                                        int& iterations_taken) const {
     double du_dt_initial = compute_du_dt(u_old, rho_code, Z, a, config);
     if (du_dt_initial == 0.0) return u_old;
@@ -321,17 +287,14 @@ double Cooling::solve_cooling_implicit(double u_old, double rho_code, double Z,
 
     // Negative means cooling, positive means heating
     if (du_dt_initial < 0.0) {
-        // We cannot cool below the radiative cutoff or the absolute floor
-        double effective_cooling_floor = std::max(u_cutoff, u_floor);
-
         // If we are already below the effective floor, stop cooling
-        if (u_old <= effective_cooling_floor) {
+        if (u_old <= u_floor) {
             iterations_taken = 0;
             return u_old;
         }
 
         // Cooling: u_new must be less than u_old
-        u_low = effective_cooling_floor;
+        u_low = u_floor;
         u_high = u_old;
 
         // Verify the bracket
@@ -343,7 +306,7 @@ double Cooling::solve_cooling_implicit(double u_old, double rho_code, double Z,
         // below the radiation floor. Just clamp to the floor
         if (f_low >= 0.0) {
             iterations_taken = 0;
-            return effective_cooling_floor;
+            return u_floor;
         }
     } else {
         // Heating: u_new must be greater than u_old
@@ -394,7 +357,6 @@ void Cooling::apply_cooling(GasParticleSystem& gas, const Config& config,
                             double a) {
     if (!config.enable_cooling) return;
 
-    double u_cutoff = get_u_cutoff(a, config);
     double u_floor = Thermodynamics::get_u_floor(a, config);
 
     double total_radiated = 0.0;
@@ -421,8 +383,8 @@ void Cooling::apply_cooling(GasParticleSystem& gas, const Config& config,
                 int iters = 0;
                 // Solve cooling implicitly across the full macro-step
                 double u_current = solve_cooling_implicit(
-                    u_initial, local_rho, local_Z_frac, a, dt_particle,
-                    u_cutoff, u_floor, config, iters);
+                    u_initial, local_rho, local_Z_frac, a, dt_particle, u_floor,
+                    config, iters);
 
                 if (iters >= Cooling::MAX_ITER) {
                     non_converged_count++;

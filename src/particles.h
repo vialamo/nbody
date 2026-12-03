@@ -49,6 +49,20 @@ class ParticleSystem {
     std::vector<int> active_indices;
     size_t get_num_active() const { return active_indices.size(); }
 
+    ParticleView view() {
+        return {num_particles,  ti_global_time,    pos_x.data(),  pos_y.data(),
+                pos_z.data(),   vel_x.data(),      vel_y.data(),  vel_z.data(),
+                acc_x.data(),   acc_y.data(),      acc_z.data(),  mass.data(),
+                ti_step.data(), ti_current.data(), ti_end.data(), &budget};
+    }
+
+    ConstParticleView const_view() const {
+        return {num_particles,  ti_global_time,    pos_x.data(),  pos_y.data(),
+                pos_z.data(),   vel_x.data(),      vel_y.data(),  vel_z.data(),
+                acc_x.data(),   acc_y.data(),      acc_z.data(),  mass.data(),
+                ti_step.data(), ti_current.data(), ti_end.data(), &budget};
+    }
+
     ParticleSystem(const Config& config);
 
     void build_lbvh(const Config& config);
@@ -74,7 +88,7 @@ class ParticleSystem {
     static void permute_array(std::vector<T>& arr, std::vector<T>& scratch,
                               const std::vector<int>& sorted_indices) {
         const size_t n = arr.size();
-        if (scratch.size() < n) {
+        if (scratch.size() != n) {
             scratch.resize(n);
         }
 

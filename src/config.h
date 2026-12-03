@@ -68,18 +68,17 @@ struct Config {
     // Gravity
     double comoving_softening_factor = 0.033;
     double softening_cap_a = 0.3;
-    bool use_adaptive_softening = false;
+    bool use_adaptive_softening_gas = false;
     bool use_adaptive_softening_dm = false;
-    bool use_PM = true;
-    bool use_PP = true;
+    bool use_pm = true;
+    bool use_pp = true;
     double cutoff_radius_factor = 4.5;
-    double PM_smoothing_cells = 1.25;
+    double pm_smoothing_cells = 1.25;
 
     // Initial conditions
     InitialSetup initial_setup = InitialSetup::Cosmological;
     bool use_glass = true;
     bool fixed_ics = false;
-    bool invert_phases = false;
     double initial_gas_temperature_k = 50.0;
     double seed_metallicity_solar = 0.0;
     int seed = 42;
@@ -96,6 +95,8 @@ struct Config {
     double gradient_limiter_beta_min = 1.0;
     double pairwise_limiter_psi1 = 0.5;
     double pairwise_limiter_psi2 = 0.25;
+    bool enable_metal_diffusion = true;
+    double metal_diffusion_coeff = 0.05;
 
     // Thermodynamics
     double gamma = 5.0 / 3.0;
@@ -105,12 +106,37 @@ struct Config {
     double dual_energy_threshold = 0.001;
     double entropy_switch_akin = 0.001;
     double entropy_switch_agrav = 0.001;
-    double jeans_resolution_factor = 0.0;
+    // Effective Equation of State (Schaye & Dalla Vecchia 2008 / PKDGRAV3)
+    bool use_effective_eos = false;
+    double eos_gamma = 4.0 / 3.0;  // Polytropic index (4/3=constant Jeans mass)
+    double eos_temp_k = 10000.0;   // Normalization temperature T_eos [K]
+    double eos_mu = 1.2285;  // Mean molecular weight for neutral primordial gas
+    double eos_density_threshold_cgs =
+        0.1;  // n_{H,*} [cm^-3] (typically matches sf_density_threshold_cgs)
+    double eos_overdensity_threshold =
+        55.0;  // delta_* (typically matches sf_overdensity_threshold)
 
     // Cooling
     bool enable_cooling = true;
-    double cooling_cutoff_k = 10000.0;
     std::string cooling_table_path = "";
+
+    // Star Formation (Stinson et al. 2006)
+    bool enable_star_formation = false;
+    double sf_density_threshold_cgs = 0.1;   // Physical n_H threshold [cm^-3]
+    double sf_overdensity_threshold = 55.0;  // Cosmological rho / rho_bar_gas
+    double sf_max_temp_k = 1.5e4;            // Max temperature [K]
+    double sf_efficiency = 0.05;             // Efficiency per dynamical time
+    bool sf_require_converging_flow = true;  // Require div(v) < 0
+
+    // Stellar Feedback (Dalla Vecchia & Schaye 2012)
+    bool enable_sn_feedback = false;
+    double sn_delay_myr = 30.0;          // Age when SNII explodes [Myr]
+    double sn_delta_t_k = 3.16227766e7;  // Heating jump Delta T = 10^7.5 K
+    double sn_f_th = 1.0;                // Thermal coupling efficiency f_th
+    double sn_energy_per_msun_erg =
+        1.736e49;                   // Chabrier IMF (6-100 Msun, 10^51 erg/SN)
+    double sn_mu_ionized = 0.6;     // Mean molecular weight for hot ionized gas
+    double sn_metal_yield = 0.025;  // Effective SNII metal yield (Chabrier IMF)
 
     // Time
     double max_dt_dynamical_factor = 1e-3;
@@ -138,6 +164,7 @@ struct Config {
     int num_dm_particles = 0;
     int num_gas_particles = 0;
     double base_comoving_softening = 0.0;
+    double mean_gas_density_code = 0.0;
 
     Vec3i mesh_size;
     Vec3 box_size_mpc;

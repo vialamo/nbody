@@ -73,8 +73,8 @@ TEST_CASE("initialize_state produces physically sound macro-states",
     config.box_size_mpc_1d = 100.0;
     config.num_dm_particles_1d = 32;
     config.num_gas_particles_1d = 32;
-    config.use_PM = true;
-    config.use_PP = false;
+    config.use_pm = true;
+    config.use_pp = false;
     config.use_glass = false;
 
     config.compute_derived_data();

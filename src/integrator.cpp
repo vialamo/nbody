@@ -11,6 +11,7 @@
 #include "hydro.h"
 #include "particles.h"
 #include "pm.h"
+#include "star_formation.h"
 #include "state.h"
 #include "thermodynamics.h"
 #include "types.h"
@@ -92,130 +93,91 @@ inline KickResult apply_velocity_kicks(GasParticleSystem& gas, size_t i,
     return res;
 }
 
-void apply_dm_kick(ParticleSystem& dm, uint64_t ti_dt, double a, double H,
-                   const Config& config, bool is_kick1) {
+void apply_collisionless_kick(ParticleView p, uint64_t ti_dt, double a,
+                              double H, const Config& config, bool is_kick1) {
+    if (p.num_particles == 0) return;
+
     double step_grav_work = 0.0;
     double step_exp_work = 0.0;
-    const size_t n = dm.num_particles;
+    const size_t n = p.num_particles;
 
 #pragma omp parallel for reduction(+ : step_grav_work, step_exp_work) \
     schedule(static)
     for (size_t i = 0; i < n; i++) {
         double half_dt =
-            get_particle_kick_half_dt(config, dm.ti_global_time, ti_dt,
-                                      dm.ti_end[i], dm.ti_step[i], is_kick1);
+            get_particle_kick_half_dt(config, p.ti_global_time, ti_dt,
+                                      p.ti_end[i], p.ti_step[i], is_kick1);
 
         if (half_dt <= 0.0) continue;
 
-        // Calculate cosmological damping factor for this step
         double drag_factor = 1.0;
         if (H > 0.0 && a > 0.0) {
             double a_next = a + a * H * half_dt;
-            drag_factor =
-                (a / a_next) * (a / a_next);  // (1 / (1 + H*half_dt))^2
+            drag_factor = (a / a_next) * (a / a_next);
         }
 
-        double m = dm.mass[i];
-        double vx_old = dm.vel_x[i];
-        double vy_old = dm.vel_y[i];
-        double vz_old = dm.vel_z[i];
+        double m = p.mass[i];
+        double vx_old = p.vel_x[i];
+        double vy_old = p.vel_y[i];
+        double vz_old = p.vel_z[i];
 
-        // Comoving Gravitational Acceleration
-        double gx = dm.acc_x[i];
-        double gy = dm.acc_y[i];
-        double gz = dm.acc_z[i];
+        double vx_g = vx_old + p.acc_x[i] * half_dt;
+        double vy_g = vy_old + p.acc_y[i] * half_dt;
+        double vz_g = vz_old + p.acc_z[i] * half_dt;
 
-        // Intermediate velocity after pure gravity kick
-        double vx_g = vx_old + gx * half_dt;
-        double vy_g = vy_old + gy * half_dt;
-        double vz_g = vz_old + gz * half_dt;
-
-        // Gravitational Work (dW_grav = dK_grav)
         double ke_old =
             0.5 * m * (vx_old * vx_old + vy_old * vy_old + vz_old * vz_old);
         double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
         step_grav_work += (ke_g - ke_old);
 
-        // Final velocity after Hubble Drag decay
         double vx_new = vx_g * drag_factor;
         double vy_new = vy_g * drag_factor;
         double vz_new = vz_g * drag_factor;
 
-        // Expansion Loss Work (dW_exp = dK_drag)
         double ke_new =
             0.5 * m * (vx_new * vx_new + vy_new * vy_new + vz_new * vz_new);
         step_exp_work += (ke_g - ke_new);
 
-        dm.vel_x[i] = vx_new;
-        dm.vel_y[i] = vy_new;
-        dm.vel_z[i] = vz_new;
+        p.vel_x[i] = vx_new;
+        p.vel_y[i] = vy_new;
+        p.vel_z[i] = vz_new;
     }
 
-    dm.budget.gravitational_work += step_grav_work;
-    dm.budget.expansion_work += step_exp_work;
+    p.budget->gravitational_work += step_grav_work;
+    p.budget->expansion_work += step_exp_work;
 }
 
-void apply_dm_drift(ParticleSystem& dm, const Config& config) {
-    double inv_domain_x = 1.0 / config.domain_size.x;
-    double inv_domain_y = 1.0 / config.domain_size.y;
-    double inv_domain_z = 1.0 / config.domain_size.z;
-    const size_t n = dm.num_particles;
+void apply_species_drift(ParticleView p, const Config& config) {
+    if (p.num_particles == 0) return;
+
+    const double inv_domain_x = 1.0 / config.domain_size.x;
+    const double inv_domain_y = 1.0 / config.domain_size.y;
+    const double inv_domain_z = 1.0 / config.domain_size.z;
+    const size_t n = p.num_particles;
 
 #pragma omp parallel for simd schedule(static)
     for (size_t i = 0; i < n; i++) {
-        if (dm.ti_global_time <= dm.ti_current[i])
-            continue;  // This should never happen
+        if (p.ti_global_time <= p.ti_current[i]) continue;
 
-        uint64_t ti_drift = dm.ti_global_time - dm.ti_current[i];
+        uint64_t ti_drift = p.ti_global_time - p.ti_current[i];
         double drift_dt = ti_drift * config.timebase_to_float;
 
-        double nx = dm.pos_x[i] + dm.vel_x[i] * drift_dt;
-        double ny = dm.pos_y[i] + dm.vel_y[i] * drift_dt;
-        double nz = dm.pos_z[i] + dm.vel_z[i] * drift_dt;
+        double nx = p.pos_x[i] + p.vel_x[i] * drift_dt;
+        double ny = p.pos_y[i] + p.vel_y[i] * drift_dt;
+        double nz = p.pos_z[i] + p.vel_z[i] * drift_dt;
 
-        // SIMD-friendly periodic boundary
-        dm.pos_x[i] = nx - config.domain_size.x * std::floor(nx * inv_domain_x);
-        dm.pos_y[i] = ny - config.domain_size.y * std::floor(ny * inv_domain_y);
-        dm.pos_z[i] = nz - config.domain_size.z * std::floor(nz * inv_domain_z);
+        p.pos_x[i] = nx - config.domain_size.x * std::floor(nx * inv_domain_x);
+        p.pos_y[i] = ny - config.domain_size.y * std::floor(ny * inv_domain_y);
+        p.pos_z[i] = nz - config.domain_size.z * std::floor(nz * inv_domain_z);
 
-        dm.ti_current[i] = dm.ti_global_time;
-    }
-}
-
-void apply_gas_drift(GasParticleSystem& gas, const Config& config) {
-    double inv_domain_x = 1.0 / config.domain_size.x;
-    double inv_domain_y = 1.0 / config.domain_size.y;
-    double inv_domain_z = 1.0 / config.domain_size.z;
-    const size_t n = gas.num_particles;
-
-    // Drift from t_current to global_time
-#pragma omp parallel for simd schedule(static)
-    for (size_t i = 0; i < n; i++) {
-        if (gas.ti_global_time <= gas.ti_current[i])
-            continue;  // This should never happen
-
-        uint64_t ti_drift = gas.ti_global_time - gas.ti_current[i];
-        double drift_dt = ti_drift * config.timebase_to_float;
-
-        double nx = gas.pos_x[i] + gas.vel_x[i] * drift_dt;
-        double ny = gas.pos_y[i] + gas.vel_y[i] * drift_dt;
-        double nz = gas.pos_z[i] + gas.vel_z[i] * drift_dt;
-
-        // Periodic boundaries
-        gas.pos_x[i] =
-            nx - config.domain_size.x * std::floor(nx * inv_domain_x);
-        gas.pos_y[i] =
-            ny - config.domain_size.y * std::floor(ny * inv_domain_y);
-        gas.pos_z[i] =
-            nz - config.domain_size.z * std::floor(nz * inv_domain_z);
-
-        gas.ti_current[i] = gas.ti_global_time;
+        p.ti_current[i] = p.ti_global_time;
     }
 }
 
 void apply_drift(SimState& state, const Config& config, Diagnostics& diag) {
-    apply_dm_drift(state.dm, config);
-    apply_gas_drift(state.gas, config);
+    apply_species_drift(state.dm.view(), config);
+    apply_species_drift(state.gas.view(), config);
+    apply_species_drift(state.stars.view(), config);
 }
 
 void update_timesteps(SimState& state, const Config& config) {
@@ -223,6 +185,8 @@ void update_timesteps(SimState& state, const Config& config) {
                                        state.hubble_param);
     state.gas.update_particle_timesteps(config, state.gravity.softening_length,
                                         state.hubble_param);
+    state.stars.update_particle_timesteps(
+        config, state.gravity.softening_length, state.hubble_param);
 }
 
 void enforce_boundary_conditions(SimState& state, const Config& config) {
@@ -317,6 +281,13 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
             gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
             expansion_factor, a, config, is_kick1, work);
 
+        // Passive scalar (metal) diffusion update
+        if (!is_kick1) {
+            gas.metal_frac[i] = std::clamp(
+                gas.metal_frac[i] + gas.hydro_dM_Z[i] / gas.mass[i], 0.0, 1.0);
+            gas.hydro_dM_Z[i] = 0.0;
+        }
+
         // Accumulate local diagnostic work
         step_grav_work += work.grav_work;
         step_exp_work += work.exp_work;
@@ -343,6 +314,7 @@ void Integrator::compute_forces(SimState& state, const Config& config,
         ScopedTimer timer(diag, TimerRegion::Tree);
 #ifndef USE_GPU
         state.dm.build_lbvh(config);
+        state.stars.build_lbvh(config);
 #endif
         state.gas.build_lbvh(config);
     }
@@ -350,7 +322,7 @@ void Integrator::compute_forces(SimState& state, const Config& config,
     // PM
     {
         ScopedTimer pm_timer(diag, TimerRegion::PM);
-        if (config.use_PM) {
+        if (config.use_pm) {
             state.pm.bin_and_assign_mass(state, config);
             state.pm.compute_acceleration(state, config);
             state.pm.interpolate_forces(state, config);
@@ -383,12 +355,12 @@ void Integrator::compute_forces(SimState& state, const Config& config,
 
     // PP
 #ifdef GPU_CPU_PARALLEL_EXECUTION
-    if (config.use_PP) {
+    if (config.use_pp) {
         ScopedTimer pp_timer(diag, TimerRegion::PP);
         pp_worker.launch([&]() {
             ScopedTimer pp_timer(diag, TimerRegion::PP_GPU);
-            state.gravity.add_pp_accel(state.dm, state.gas, state.scale_factor,
-                                       config, diag);
+            state.gravity.add_pp_accel(state.dm, state.gas, state.stars,
+                                       state.scale_factor, config, diag);
         });
     }
 #endif
@@ -398,15 +370,15 @@ void Integrator::compute_forces(SimState& state, const Config& config,
         HydroSolver::step(state.gas, config, state.scale_factor);
     }
 
-    if (config.use_PP) {
+    if (config.use_pp) {
         ScopedTimer pp_timer(diag, TimerRegion::PP);
 #ifdef GPU_CPU_PARALLEL_EXECUTION
         pp_worker.wait();
 #else
-        state.gravity.add_pp_accel(state.dm, state.gas, state.scale_factor,
-                                   config, diag);
+        state.gravity.add_pp_accel(state.dm, state.gas, state.stars,
+                                   state.scale_factor, config, diag);
 #endif
-        state.gravity.map_results(state.dm, state.gas, diag);
+        state.gravity.map_results(state.dm, state.gas, state.stars, diag);
     }
 
     // Force boundary conditions
@@ -415,8 +387,10 @@ void Integrator::compute_forces(SimState& state, const Config& config,
 
 void Integrator::apply_kick(SimState& state, uint64_t ti_dt,
                             const Config& config, bool is_kick1) {
-    apply_dm_kick(state.dm, ti_dt, state.scale_factor, state.hubble_param,
-                  config, is_kick1);
+    apply_collisionless_kick(state.dm.view(), ti_dt, state.scale_factor,
+                             state.hubble_param, config, is_kick1);
+    apply_collisionless_kick(state.stars.view(), ti_dt, state.scale_factor,
+                             state.hubble_param, config, is_kick1);
 
     apply_gas_kick(state.gas, ti_dt, state.scale_factor, state.hubble_param,
                    config, is_kick1);
@@ -428,6 +402,7 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
     state.dm.sync_and_activate(ti_dt, config);
     state.gas.sync_and_activate(*this, ti_dt, state.scale_factor,
                                 state.hubble_param, config);
+    state.stars.sync_and_activate(ti_dt, config);
 
     // KICK 1 (Half step)
     apply_kick(state, ti_dt, config, true);
@@ -450,6 +425,19 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
         state.cooling.apply_cooling(state.gas, config, state.scale_factor);
     }
 
+    if (config.enable_sn_feedback) {
+        state.stellar_feedback.apply_sn_feedback(state.stars, state.gas, config,
+                                                 state.total_time,
+                                                 state.scale_factor);
+    }
+
+    if (config.enable_star_formation) {
+        state.star_formation.apply_star_formation(
+            state.gas, state.stars, config, state.total_time,
+            state.scale_factor, state.hubble_param,
+            config.mean_gas_density_code);
+    }
+
     // Time bin assignment
     update_timesteps(state, config);
 }
@@ -467,6 +455,7 @@ void Integrator::initialize(SimState& state, const Config& config) {
     state.dm.sync_and_activate(0, config);
     state.gas.sync_and_activate(*this, 0, state.scale_factor,
                                 state.hubble_param, config);
+    state.stars.sync_and_activate(0, config);
 
     Diagnostics dummy_diag;
     compute_forces(state, config, dummy_diag);

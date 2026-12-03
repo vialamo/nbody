@@ -1257,10 +1257,7 @@ ZeldovichField compute_zeldovich_field(double scale_factor,
 
     std::vector<std::complex<double>> random_k(M3_complex);
 
-    // Initialize FFTW threads
-    fftw_init_threads();
-    fftw_plan_with_nthreads(omp_get_max_threads());
-
+    // Initialize FFTW
     fftw_complex* random_k_fftw =
         reinterpret_cast<fftw_complex*>(random_k.data());
 
@@ -1307,16 +1304,10 @@ ZeldovichField compute_zeldovich_field(double scale_factor,
                 // density field. To scale our Gaussian white noise (which has a
                 // variance of 1.0), we need the amplitude (standard deviation),
                 // hence the square root. We also apply the grid-to-physical
-                // volume scaling to bridge the discrete/continuous gap.
+                // volume scaling to bridge the discrete/continuous gap
                 double power_spectrum_sqrt = sqrt(true_pk) * amplitude_scaling;
 
                 std::complex<double> current_k = random_k[idx];
-
-                // Invert the phase by multiplying the complex number by -1.
-                // This turns peaks into voids and voids into peaks.
-                if (config.invert_phases) {
-                    current_k = -current_k;
-                }
 
                 // Apply the scaling to the Fourier amplitudes
                 std::complex<double> delta_k;
@@ -1374,7 +1365,7 @@ ZeldovichField compute_zeldovich_field(double scale_factor,
                 // gradient of the potential (-nabla Phi). In Fourier space,
                 // taking the negative gradient translates to multiplying by -i
                 // * k. std::complex<double>(0, -1) is the exact C++
-                // representation of -i.
+                // representation of -i
                 disp_x_k[idx] = std::complex<double>(0, -1) * code_kx * phi_k;
                 disp_y_k[idx] = std::complex<double>(0, -1) * code_ky * phi_k;
                 disp_z_k[idx] = std::complex<double>(0, -1) * code_kz * phi_k;
@@ -1408,8 +1399,6 @@ ZeldovichField compute_zeldovich_field(double scale_factor,
     fftw_destroy_plan(backward_plan_x);
     fftw_destroy_plan(backward_plan_y);
     fftw_destroy_plan(backward_plan_z);
-
-    fftw_cleanup_threads();
 
     // Calculate the exact linear growth suppression factor g(a) = D(a)/a at z=0
     // (a=1) Using the Carroll, Press, and Turner (1992) fitting formula

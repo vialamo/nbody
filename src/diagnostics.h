@@ -3,6 +3,8 @@
 #include <array>
 #include <chrono>
 
+#include "types.h"
+
 struct Config;
 struct EnergyBudget;
 struct SimState;
@@ -35,22 +37,28 @@ class Diagnostics {
 
     double initial_mass = 0.0;
     double total_mass_gas = 0.0;
-    double total_mass_dm = 0.0;
     double mass_err = 0.0;
 
+    struct SpeciesMetrics {
+        double total_mass = 0.0;
+        Vec3 total_momentum = {0.0, 0.0, 0.0};
+        double ke = 0.0;
+        double initial_energy = 0.0;
+        bool energy_initialized = false;
+        double energy_err = 0.0;
+    };
+    SpeciesMetrics dm_metrics;
+    SpeciesMetrics star_metrics;
+
     Eigen::Vector3d total_momentum_gas = {0.0, 0.0, 0.0};
-    Eigen::Vector3d total_momentum_dm = {0.0, 0.0, 0.0};
     double total_momentum = 0.0;
 
-    double ke_gas = 0.0, ke_dm = 0.0, pe_total = 0.0, ie_gas = 0.0;
+    double ke_gas = 0.0, pe_total = 0.0, ie_gas = 0.0;
     double total_radiated_energy = 0.0;
     double total_heated_energy = 0.0;
     bool gas_energy_initialized = false;
     double gas_energy_err = 0.0;
     double initial_gas_energy = 0.0;
-    bool dm_energy_initialized = false;
-    double dm_energy_err = 0.0;
-    double initial_dm_energy = 0.0;
 
     double max_gas_density = 0.0, max_gas_pressure = 0.0,
            max_gas_velocity = 0.0;
@@ -75,7 +83,8 @@ class Diagnostics {
     std::array<double, static_cast<size_t>(GPUProfRegion::NUM_PROF_REGIONS)>
         accumulated_prof{};
 
-    void compute_dm_metrics(const ParticleSystem& dm);
+    void compute_collisionless_metrics(const ConstParticleView& p,
+                                       SpeciesMetrics& out);
     double calculate_hydro_energy_error(double current_energy,
                                         const EnergyBudget& budget);
     void compute_gas_metrics(const GasParticleSystem& gas,
