@@ -1,3 +1,5 @@
+#define ENABLE_GPU_TARGET
+
 #include "lbvh.h"
 
 #include <omp.h>

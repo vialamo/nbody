@@ -1,3 +1,5 @@
+#define ENABLE_GPU_TARGET
+
 #include "gravity.h"
 
 #include <chrono>

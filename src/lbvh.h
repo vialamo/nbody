@@ -55,7 +55,7 @@ void update_h_and_bboxes(size_t num_particles, const std::vector<double>& pos_x,
                          const std::vector<double>& h,
                          std::vector<BVHNode>& bvh_nodes);
 
-#ifdef USE_GPU
+#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp declare target
 #endif
 template <typename LeafOperation>
@@ -178,7 +178,7 @@ inline void traverse_tree(const BVHNode* bvh_nodes, const double* target_pos_x,
         }
     }
 }
-#ifdef USE_GPU
+#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp end declare target
 #endif
 
