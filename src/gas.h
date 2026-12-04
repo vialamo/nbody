@@ -3,28 +3,15 @@
 #include <vector>
 
 #include "lbvh.h"
+#include "particle.h"
 #include "types.h"
 
 struct Config;
 class Integrator;
 
-class GasParticleSystem {
+class GasParticleSystem : public ParticleBase {
    public:
-    size_t num_particles = 0;
-
-    // Core physical quantities
-    std::vector<double> pos_x;  // Comoving coordinates [Code Length]
-    std::vector<double> pos_y;
-    std::vector<double> pos_z;
-    std::vector<double> vel_x;  // Comoving velocity [Code Velocity]
-    std::vector<double> vel_y;
-    std::vector<double> vel_z;
-    std::vector<double> acc_x;  // Comoving gravitational acceleration
-                                // [Code Vel / Code Time]
-    std::vector<double> acc_y;
-    std::vector<double> acc_z;
-    std::vector<double> mass;  // Particle mass [Code Mass]
-
+    // Physical quantities
     std::vector<double> hydro_acc_x;  // Comoving hydrodynamic acceleration
                                       // [Code Vel / Code Time]
     std::vector<double> hydro_acc_y;
@@ -69,24 +56,8 @@ class GasParticleSystem {
 
     std::vector<double> v_sig_max;  // Cached max signal velocity (code units)
 
-    EnergyBudget budget;
-
-    // Spatial Hashing
-    std::vector<CIC_Data> cic_data;
-    std::vector<uint64_t> morton_codes;
-    std::vector<int> sorted_indices;
-    std::vector<BVHNode> bvh_nodes;
-
     // Time tracking per particle (Hierarchical block time-stepping)
-    uint64_t ti_global_time = 0;
-    std::vector<uint64_t> ti_step;     // Duration of the current step
-    std::vector<uint64_t> ti_current;  // Time this particle was last drifted to
-    std::vector<uint64_t> ti_end;      // Time this particle's current step ends
     std::vector<uint8_t> changed_timestep;  // Particle has changed timestep
-
-    std::vector<uint8_t> is_active;  // Particle is synced with the global clock
-    std::vector<int> active_indices;
-    size_t get_num_active() const { return active_indices.size(); }
     std::vector<uint8_t> needs_wakeup;
 
     std::vector<double> vel_x_pred;
@@ -130,13 +101,6 @@ class GasParticleSystem {
     };
     GasDiagnostics diag;
 
-    ParticleView view() {
-        return {num_particles,  ti_global_time,    pos_x.data(),  pos_y.data(),
-                pos_z.data(),   vel_x.data(),      vel_y.data(),  vel_z.data(),
-                acc_x.data(),   acc_y.data(),      acc_z.data(),  mass.data(),
-                ti_step.data(), ti_current.data(), ti_end.data(), &budget};
-    }
-
     GasParticleSystem(const Config& config);
 
     void add_particle(double px, double py, double pz, double vx, double vy,
@@ -164,36 +128,6 @@ class GasParticleSystem {
     void sort_arrays(const std::vector<int>& sorted_indices);
 
     // Reusable scratch buffers for sort_arrays()
-    std::vector<double> scratch_double;
-    std::vector<uint8_t> scratch_uint8;
-    std::vector<uint64_t> scratch_uint64;
     std::vector<Eigen::Vector3d> scratch_vec3;
     std::vector<Eigen::Matrix3d> scratch_mat3;
-    std::vector<CIC_Data> scratch_cic;
-
-    template <typename T>
-    static void permute_array(std::vector<T>& arr, std::vector<T>& scratch,
-                              const std::vector<int>& sorted_indices) {
-        const size_t n = arr.size();
-        if (scratch.size() != n) {
-            scratch.resize(n);
-        }
-
-#pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < n; ++i) {
-            scratch[i] = arr[sorted_indices[i]];
-        }
-        arr.swap(scratch);
-    }
-
-    template <typename T>
-    static void swap_and_pop(std::vector<T>& arr, size_t idx,
-                             size_t expected_size) {
-        if (arr.size() != expected_size) return;
-        const size_t last = expected_size - 1;
-        if (idx != last) {
-            arr[idx] = std::move(arr[last]);
-        }
-        arr.pop_back();
-    }
 };

@@ -14,70 +14,27 @@ void StarParticleSystem::add_particle(double px, double py, double pz,
                                       double mfrac, double t, uint64_t tstep,
                                       uint64_t tcurrent, uint64_t tend,
                                       uint8_t active) {
-    pos_x.push_back(px);
-    pos_y.push_back(py);
-    pos_z.push_back(pz);
-    vel_x.push_back(vx);
-    vel_y.push_back(vy);
-    vel_z.push_back(vz);
-    acc_x.push_back(ax);
-    acc_y.push_back(ay);
-    acc_z.push_back(az);
-    mass.push_back(m);
+    add_base_particle(px, py, pz, vx, vy, vz, ax, ay, az, m, tstep, tcurrent,
+                      tend, active);
 
     birth_time.push_back(t);
     initial_mass.push_back(m);
     metal_frac.push_back(mfrac);
     has_exploded.push_back(0);
-
-    ti_step.push_back(tstep);
-    ti_current.push_back(tcurrent);
-    ti_end.push_back(tend);
-
-    cic_data.push_back({});
-
-    is_active.push_back(active);
-    if (active) {
-        active_indices.push_back(num_particles);
-    }
-
-    num_particles++;
 }
 
 void StarParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     if (num_particles == 0) return;
 
+    sort_base_arrays(sorted_indices);
+
     // Doubles
-    permute_array(pos_x, scratch_double, sorted_indices);
-    permute_array(pos_y, scratch_double, sorted_indices);
-    permute_array(pos_z, scratch_double, sorted_indices);
-    permute_array(vel_x, scratch_double, sorted_indices);
-    permute_array(vel_y, scratch_double, sorted_indices);
-    permute_array(vel_z, scratch_double, sorted_indices);
-    permute_array(acc_x, scratch_double, sorted_indices);
-    permute_array(acc_y, scratch_double, sorted_indices);
-    permute_array(acc_z, scratch_double, sorted_indices);
-    permute_array(mass, scratch_double, sorted_indices);
     permute_array(birth_time, scratch_double, sorted_indices);
     permute_array(initial_mass, scratch_double, sorted_indices);
     permute_array(metal_frac, scratch_double, sorted_indices);
 
     // Integers & flags
-    permute_array(ti_step, scratch_uint64, sorted_indices);
-    permute_array(ti_current, scratch_uint64, sorted_indices);
-    permute_array(ti_end, scratch_uint64, sorted_indices);
-    permute_array(is_active, scratch_uint8, sorted_indices);
     permute_array(has_exploded, scratch_uint8, sorted_indices);
-
-    // Others
-    permute_array(cic_data, scratch_cic, sorted_indices);
-
-    active_indices.clear();
-    for (size_t i = 0; i < num_particles; ++i) {
-        if (is_active[i]) {
-            active_indices.push_back(i);
-        }
-    }
 }
 
 void StarParticleSystem::build_lbvh(const Config& config) {

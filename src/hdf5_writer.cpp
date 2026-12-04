@@ -292,7 +292,7 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
 
             // DM
             H5::Group dm_group = root_group.createGroup("DM");
-            const ParticleSystem& dm = state.dm;
+            const DMParticleSystem& dm = state.dm;
             set_attr_double(dm_group, "cumulative_gravitational_work",
                             dm.budget.gravitational_work);
             set_attr_double(dm_group, "cumulative_expansion_work",

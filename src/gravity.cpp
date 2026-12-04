@@ -148,7 +148,7 @@ void GravitySolver::resize_gpu_buffers(size_t required_capacity) {
     current_bvh_capacity = required_nodes;
 }
 
-void GravitySolver::compute_dm_density_and_h(ParticleSystem& dm,
+void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
                                              const Config& config) {
     if (!config.use_adaptive_softening_dm || dm.num_particles == 0) return;
 
@@ -397,7 +397,7 @@ void GravitySolver::download_species_accels(size_t n, uint8_t type, double* ax,
     }
 }
 
-void GravitySolver::prepare_arrays(ParticleSystem& dm, GasParticleSystem& gas,
+void GravitySolver::prepare_arrays(DMParticleSystem& dm, GasParticleSystem& gas,
                                    StarParticleSystem& stars,
                                    const Config& config, Diagnostics& diag) {
     size_t n_dm = dm.num_particles;
@@ -533,7 +533,7 @@ void GravitySolver::prepare_arrays(ParticleSystem& dm, GasParticleSystem& gas,
 }
 
 #else
-void GravitySolver::compute_dm_density_and_h(ParticleSystem& dm,
+void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
                                              const Config& config) {
     if (!config.use_adaptive_softening_dm || dm.num_particles == 0) return;
 
@@ -627,7 +627,7 @@ void GravitySolver::compute_dm_density_and_h(ParticleSystem& dm,
 #endif
 
 // Map accelerations back to native structures
-void GravitySolver::map_results(ParticleSystem& dm, GasParticleSystem& gas,
+void GravitySolver::map_results(DMParticleSystem& dm, GasParticleSystem& gas,
                                 StarParticleSystem& stars, Diagnostics& diag) {
 #ifdef USE_GPU
     size_t n_active = u_active_indices.size();
@@ -660,7 +660,7 @@ void GravitySolver::map_results(ParticleSystem& dm, GasParticleSystem& gas,
 }
 
 #ifdef USE_GPU
-void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
+void GravitySolver::add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
                                  StarParticleSystem& stars, double a,
                                  const Config& config, Diagnostics& diag) {
     size_t n_dm = dm.num_particles;
@@ -843,7 +843,7 @@ struct GravitySpeciesView {
 };
 }  // namespace
 
-void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
+void GravitySolver::add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
                                  StarParticleSystem& stars, double a,
                                  const Config& config, Diagnostics& diag) {
     if (dm.num_particles == 0 && gas.num_particles == 0 &&
@@ -1062,7 +1062,7 @@ void GravitySolver::add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
 }
 #endif
 
-double GravitySolver::get_timestep(const ParticleSystem& dm,
+double GravitySolver::get_timestep(const DMParticleSystem& dm,
                                    const GasParticleSystem& gas,
                                    const StarParticleSystem& stars,
                                    const Config& config) const {
@@ -1103,15 +1103,7 @@ void GravitySolver::update_softening(double a, const Config& config) {
 }
 
 void GravitySolver::reset_accels(SimState& state, const Config& config) const {
-    std::fill(state.dm.acc_x.begin(), state.dm.acc_x.end(), 0.0);
-    std::fill(state.dm.acc_y.begin(), state.dm.acc_y.end(), 0.0);
-    std::fill(state.dm.acc_z.begin(), state.dm.acc_z.end(), 0.0);
-    std::fill(state.gas.acc_x.begin(), state.gas.acc_x.end(), 0.0);
-    std::fill(state.gas.acc_y.begin(), state.gas.acc_y.end(), 0.0);
-    std::fill(state.gas.acc_z.begin(), state.gas.acc_z.end(), 0.0);
-    std::fill(state.stars.acc_x.begin(), state.stars.acc_x.end(), 0.0);
-    std::fill(state.stars.acc_y.begin(), state.stars.acc_y.end(), 0.0);
-    std::fill(state.stars.acc_z.begin(), state.stars.acc_z.end(), 0.0);
+    state.for_each_species([](ParticleBase& p) { p.reset_accels(); });
 }
 
 GravitySolver::GravitySolver() {}

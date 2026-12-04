@@ -11,7 +11,7 @@ struct Config;
 struct Diagnostics;
 struct SimState;
 class GasParticleSystem;
-class ParticleSystem;
+class DMParticleSystem;
 class StarParticleSystem;
 
 class GravitySolver {
@@ -41,7 +41,7 @@ class GravitySolver {
 
     LBVH::Workspace lbvh_ws;
 
-    void prepare_arrays(ParticleSystem& dm, GasParticleSystem& gas,
+    void prepare_arrays(DMParticleSystem& dm, GasParticleSystem& gas,
                         StarParticleSystem& stars, const Config& config,
                         Diagnostics& diag);
 
@@ -67,19 +67,20 @@ class GravitySolver {
     GravitySolver(const GravitySolver&) = delete;
     GravitySolver& operator=(const GravitySolver&) = delete;
 
-    void compute_dm_density_and_h(ParticleSystem& dm, const Config& config);
+    void compute_dm_density_and_h(DMParticleSystem& dm, const Config& config);
     void update_softening(double a, const Config& config);
 
-    void add_pp_accel(ParticleSystem& dm, GasParticleSystem& gas,
+    void add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
                       StarParticleSystem& stars, double a, const Config& config,
                       Diagnostics& diag);
 
-    void map_results(ParticleSystem& dm, GasParticleSystem& gas,
+    void map_results(DMParticleSystem& dm, GasParticleSystem& gas,
                      StarParticleSystem& stars, Diagnostics& diag);
 
     void reset_accels(SimState& state, const Config& config) const;
 
-    double get_timestep(const ParticleSystem& dm, const GasParticleSystem& gas,
+    double get_timestep(const DMParticleSystem& dm,
+                        const GasParticleSystem& gas,
                         const StarParticleSystem& stars,
                         const Config& config) const;
 

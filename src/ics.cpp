@@ -10,10 +10,10 @@
 #include "cooling.h"
 #include "cosmology.h"
 #include "diagnostics.h"
+#include "dm.h"
 #include "hdf5_reader.h"
 #include "integrator.h"
 #include "math_utils.h"
-#include "particles.h"
 #include "thermodynamics.h"
 
 namespace GlassUtils {

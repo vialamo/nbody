@@ -48,6 +48,7 @@ set(CORE_SOURCES
     src/debug_utils.cpp
     src/density.cpp
     src/diagnostics.cpp
+    src/dm.cpp
     src/engine.cpp
     src/gas.cpp
     src/gravity.cpp
@@ -58,7 +59,6 @@ set(CORE_SOURCES
     src/integrator.cpp
     src/lbvh.cpp
     src/logger.cpp
-    src/particles.cpp
     src/pm.cpp
     src/reconstruction.cpp
     src/riemann.cpp
