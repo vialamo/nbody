@@ -23,6 +23,7 @@ struct BVHNode {
 
     double mass;
     double com_x, com_y, com_z;
+    double max_eps;
 };
 
 namespace LBVH {
@@ -103,6 +104,80 @@ inline void traverse(const BVHNode* bvh_nodes, const double* target_pos_x,
         }
     }
 }
+
+template <typename LeafOperation, typename MonopoleOperation>
+inline void traverse_tree(const BVHNode* bvh_nodes, const double* target_pos_x,
+                          const double* target_pos_y,
+                          const double* target_pos_z, double px, double py,
+                          double pz, double eps_i, double search_sq,
+                          double theta_sq, const Vec3& domain_size,
+                          LeafOperation&& leaf_op,
+                          MonopoleOperation&& monopole_op) {
+    constexpr int MAX_STACK_SIZE = 128;
+    int stack[MAX_STACK_SIZE];
+    int stack_ptr = 0;
+    stack[stack_ptr++] = 0;
+
+    while (stack_ptr > 0) {
+        int node_idx = stack[--stack_ptr];
+        const BVHNode& node = bvh_nodes[node_idx];
+
+        double dist_sq = min_periodic_dist_sq(px, node.bbox.min_x,
+                                              node.bbox.max_x, domain_size.x) +
+                         min_periodic_dist_sq(py, node.bbox.min_y,
+                                              node.bbox.max_y, domain_size.y) +
+                         min_periodic_dist_sq(pz, node.bbox.min_z,
+                                              node.bbox.max_z, domain_size.z);
+
+        if (dist_sq > search_sq) continue;
+
+        if (node.particle_idx != -1) {
+            int j = node.particle_idx;
+
+            double dx =
+                periodic_displacement(target_pos_x[j] - px, domain_size.x);
+            double dy =
+                periodic_displacement(target_pos_y[j] - py, domain_size.y);
+            double dz =
+                periodic_displacement(target_pos_z[j] - pz, domain_size.z);
+            double r2 = dx * dx + dy * dy + dz * dz;
+
+            leaf_op(j, dx, dy, dz, r2);
+        } else {
+            double safe_eps = (eps_i > node.max_eps) ? eps_i : node.max_eps;
+
+            if (theta_sq > 0.0 && dist_sq > safe_eps * safe_eps) {
+                double sx = node.bbox.max_x - node.bbox.min_x;
+                double sy = node.bbox.max_y - node.bbox.min_y;
+                double sz = node.bbox.max_z - node.bbox.min_z;
+                double s = (sx > sy) ? sx : sy;
+                if (sz > s) s = sz;
+
+                double dx =
+                    periodic_displacement(node.com_x - px, domain_size.x);
+                double dy =
+                    periodic_displacement(node.com_y - py, domain_size.y);
+                double dz =
+                    periodic_displacement(node.com_z - pz, domain_size.z);
+                double r2_com = dx * dx + dy * dy + dz * dz;
+
+                if (s * s < theta_sq * r2_com) {
+                    if (r2_com < search_sq) {
+                        monopole_op(node.mass, dx, dy, dz, r2_com);
+                    }
+                    continue;
+                }
+            }
+
+            if (stack_ptr + 2 > MAX_STACK_SIZE) {
+                printf("FATAL ERROR: LBVH traversal stack overflow\n");
+                return;
+            }
+            stack[stack_ptr++] = node.left_child;
+            stack[stack_ptr++] = node.right_child;
+        }
+    }
+}
 #ifdef USE_GPU
 #pragma omp end declare target
 #endif
@@ -133,11 +208,9 @@ void compute_morton_and_sort_indices(Workspace& workspace, size_t num_particles,
                                      uint64_t* morton_codes,
                                      int* sorted_indices);
 
-void build_topology_and_aggregate(Workspace& workspace, size_t num_particles,
-                                  const double* sorted_pos_x,
-                                  const double* sorted_pos_y,
-                                  const double* sorted_pos_z,
-                                  const double* sorted_mass,
-                                  const uint64_t* morton_codes,
-                                  BVHNode* bvh_nodes);
+void build_topology_and_aggregate(
+    Workspace& workspace, size_t num_particles, const double* sorted_pos_x,
+    const double* sorted_pos_y, const double* sorted_pos_z,
+    const double* sorted_mass, const double* sorted_eps,
+    const uint64_t* morton_codes, BVHNode* bvh_nodes);
 }  // namespace LBVH

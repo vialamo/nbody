@@ -241,7 +241,8 @@ void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
     }
 
     LBVH::build_topology_and_aggregate(lbvh_ws, n_dm, loc_u_px, loc_u_py,
-                                       loc_u_pz, loc_u_m, u_morton, loc_bvh);
+                                       loc_u_pz, loc_u_m, nullptr, u_morton,
+                                       loc_bvh);
 
     // GPU Newton-Raphson + Bisection density/h solver
     const Vec3 domain_size = config.domain_size;
@@ -556,7 +557,8 @@ void GravitySolver::prepare_arrays(DMParticleSystem& dm, GasParticleSystem& gas,
 
     // Call the device-side builder
     LBVH::build_topology_and_aggregate(lbvh_ws, n_total, loc_u_px, loc_u_py,
-                                       loc_u_pz, loc_u_m, u_morton, u_bvh);
+                                       loc_u_pz, loc_u_m, loc_u_eps, u_morton,
+                                       u_bvh);
 
 #ifdef USE_GPU
     uint8_t* loc_u_is_active_end = u_is_active.data();
@@ -643,6 +645,8 @@ void GravitySolver::add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
     const double taper_coeff = 1.0 / (std::sqrt(M_PI) * r_s);
     const bool use_adaptive =
         config.use_adaptive_softening_gas || config.use_adaptive_softening_dm;
+    const double theta_sq =
+        config.tree_opening_angle * config.tree_opening_angle;
 
     // Raw pointers for GPU Offload
     int* loc_active_idx = u_active_indices.data();
@@ -718,9 +722,9 @@ void GravitySolver::add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
         double xi_i = loc_xi[i];
         uint8_t type_i = loc_type[i];
 
-        LBVH::traverse(
-            loc_bvh, loc_px, loc_py, loc_pz, p1_x, p1_y, p1_z, search_sq,
-            domain_size,
+        LBVH::traverse_tree(
+            loc_bvh, loc_px, loc_py, loc_pz, p1_x, p1_y, p1_z, eps_i, search_sq,
+            theta_sq, domain_size,
             [=, &local_acc_x, &local_acc_y, &local_acc_z](
                 int j, double dx, double dy, double dz, double r2) {
                 if (r2 < search_sq) {
@@ -774,6 +778,20 @@ void GravitySolver::add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
                         }
                     }
                 }
+            },
+            [=, &local_acc_x, &local_acc_y, &local_acc_z](
+                double node_mass, double dx, double dy, double dz, double r2) {
+                double r = std::sqrt(r2 + MIN_R2_EPSILON);
+                double force_mag_over_r = G / (r2 * r);
+
+                if (use_pm) {
+                    force_mag_over_r *=
+                        compute_pm_taper(r, inv_two_r_s, taper_coeff);
+                }
+
+                local_acc_x += force_mag_over_r * node_mass * dx;
+                local_acc_y += force_mag_over_r * node_mass * dy;
+                local_acc_z += force_mag_over_r * node_mass * dz;
             });
         loc_ax[i] += local_acc_x;
         loc_ay[i] += local_acc_y;

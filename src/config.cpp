@@ -157,6 +157,8 @@ void Config::load(const std::string& filename) {
         "gravity", "cutoff_radius_factor", cutoff_radius_factor);
     pm_smoothing_cells = config_file.get_double("gravity", "pm_smoothing_cells",
                                                 pm_smoothing_cells);
+    tree_opening_angle = config_file.get_double("gravity", "tree_opening_angle",
+                                                tree_opening_angle);
 
     std::string ics_str = config_file.get(
         "initial_conditions", "setup", InitialConfig::to_string(initial_setup));

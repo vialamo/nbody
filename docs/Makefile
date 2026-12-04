@@ -8,7 +8,7 @@ BOOK_TITLE = "Notes on Cosmological Simulations"
 METHODS_SRC = source/methods.md
 METHODS_PDF = build/methods.pdf
 METHODS_EPUB = build/methods.epub
-METHODS_TITLE = "A Hybrid PM+PP/MFM Cosmological Hydrodynamics Code with GPU Acceleration"
+METHODS_TITLE = "Methods"
 
 .PHONY: all epub pdf book methods clean
 

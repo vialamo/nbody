@@ -74,6 +74,7 @@ struct Config {
     bool use_pp = true;
     double cutoff_radius_factor = 4.5;
     double pm_smoothing_cells = 1.25;
+    double tree_opening_angle = 0.5;
 
     // Initial conditions
     InitialSetup initial_setup = InitialSetup::Cosmological;

@@ -1,11 +1,11 @@
 # Cosmological Code
 
-This repository contains a Tree-accelerated P³M/MFM cosmological C++ code, along with documentation that explains the underlying physics and algorithms.
+This repository contains a TreePM/MFM cosmological C++ code, along with documentation that explains the underlying physics and algorithms.
 
 ## Key Features
 
 * **Gravity Solvers:**
-    * **Tree-accelerated P³M Gravity:** Fourier-Split solver combining an FFT-based Particle-Mesh (PM) for long-range forces with a Linear Bounding Volume Hierarchy (LBVH) tree for short-range PP interactions.
+    * **TreePM Gravity:** Fourier-split solver combining an FFT-based Particle-Mesh (PM) for long-range forces with a Barnes–Hut Linear Bounding Volume Hierarchy (LBVH) tree for short-range interactions.
 * **Cosmology:**
     * **Integration:** Supports generalized flat $\Lambda\text{CDM}$ cosmologies (including Einstein-de Sitter) using a Kick-Drift-Kick (KDK) scheme.
     * **Initial Conditions:** Includes native generation of initial conditions for cosmological simulations (via the Zel'dovich Approximation and the BBKS transfer function) and a set of typical tests.
@@ -171,6 +171,7 @@ Defines the cosmological model of the universe.
 * **`use_pp`**: Boolean. Enables the short-range Particle-Particle (PP) direct summation for sub-grid resolution.
 * **`pm_smoothing_cells`**: The scale ($r_s$) of the Fourier-space Gaussian filter, defined in units of grid cells. Determines how smoothly the grid force is blunted to avoid anisotropic grid artifacts.
 * **`cutoff_radius_factor`**: A multiplier that defines the cutoff radius relative to the smoothing scale ($r_c = \text{factor} \times r_s$). Because the short-range force is an erfc exponential decay, the cutoff must be placed far enough out to avoid force discontinuity.
+* **`tree_opening_angle`**: Barnes–Hut opening angle ($\theta$) for the TreePM short-range gravity solver. An internal LBVH node of size $s$ at distance $d$ is approximated as a monopole when $s / d < \theta$ and the node does not overlap the particle's or node's softening radius. Smaller values improve force accuracy at the cost of runtime. Set to `0.0` to disable monopole approximations and force exact particle–particle (PP) evaluation.
 
 ### `[initial_conditions]`
 
