@@ -107,35 +107,37 @@ inline void traverse(const BVHNode* bvh_nodes, const double* target_pos_x,
 #pragma omp end declare target
 #endif
 
-// GPU specific versions
-#ifdef USE_GPU
-
 class Workspace {
    public:
+#ifdef USE_GPU
     size_t current_padded_capacity = 0;
     uint64_t* d_padded_morton = nullptr;
     int* d_padded_indices = nullptr;
 
     size_t current_flags_capacity = 0;
     int* d_atomic_flags = nullptr;
+#endif
 
     Workspace() = default;
     ~Workspace();
 
-    // Prevent accidental copying which would cause double-free errors
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
 };
 
-void compute_morton_and_sort_indices_gpu(
-    Workspace& workspace, size_t num_particles, const Vec3& domain_size,
-    const double* pos_x, const double* pos_y, const double* pos_z,
-    uint64_t* morton_codes, int* sorted_indices);
+// Unified pointer-based builders (GPU when USE_GPU is defined, CPU otherwise)
+void compute_morton_and_sort_indices(Workspace& workspace, size_t num_particles,
+                                     const Vec3& domain_size,
+                                     const double* pos_x, const double* pos_y,
+                                     const double* pos_z,
+                                     uint64_t* morton_codes,
+                                     int* sorted_indices);
 
-void build_topology_and_aggregate_gpu(
-    Workspace& workspace, size_t num_particles, const double* sorted_pos_x,
-    const double* sorted_pos_y, const double* sorted_pos_z,
-    const double* sorted_mass, const uint64_t* morton_codes,
-    BVHNode* bvh_nodes);
-#endif
+void build_topology_and_aggregate(Workspace& workspace, size_t num_particles,
+                                  const double* sorted_pos_x,
+                                  const double* sorted_pos_y,
+                                  const double* sorted_pos_z,
+                                  const double* sorted_mass,
+                                  const uint64_t* morton_codes,
+                                  BVHNode* bvh_nodes);
 }  // namespace LBVH
