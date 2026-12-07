@@ -10,7 +10,6 @@ struct EnergyBudget;
 struct SimState;
 struct TimestepInfo;
 class GasParticleSystem;
-class ParticleSystem;
 
 enum class TimerRegion {
     Step,

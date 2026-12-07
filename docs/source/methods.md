@@ -1,15 +1,15 @@
-# A PM+PP/MFM Cosmological Hydrodynamics Code with GPU Acceleration
+# A TreePM/MFM Cosmological Hydrodynamics Code with GPU Acceleration
 
 
 ## Overview
 
-This document describes a cosmological hydrodynamics code written in C++17, using OpenMP for CPU multithreading and GPU target offloading. It combines a hybrid Particle-Mesh + Particle-Particle (PM+PP) gravity solver—accelerated by a Linear Bounding Volume Hierarchy (LBVH) tree—with a Meshless Finite Mass (MFM) hydrodynamics scheme. The code includes support for flat $\Lambda$CDM and Einstein-de Sitter cosmologies, hierarchical individual particle timesteps, tabulated radiative cooling, and subgrid models for dense gas, star formation, and Type II supernova feedback. This document outlines the software architecture, numerical methods, configuration, and validation benchmarks.
+This document describes a cosmological hydrodynamics code written in C++17, using OpenMP for CPU multithreading and GPU target offloading. It combines a hybrid TreePM gravity solver with a Meshless Finite Mass (MFM) hydrodynamics scheme. The code supports flat $\Lambda$CDM and Einstein-de Sitter cosmologies, hierarchical individual particle timesteps, tabulated radiative cooling, and subgrid models for dense gas, star formation, and Type II supernova feedback. This document outlines the software architecture, numerical methods, configuration, and tests.
 
 
 
 ## 1. Introduction
 
-The code has been developed as a testbed for evaluating alternative algorithms on heterogeneous hardware. We use a PM+PP gravity split with an LBVH tree—a flat, cache-coherent tree structure originally developed for ray-tracing workloads (Lauterbach et al. 2009; Karras 2012)—combined with the MFM hydrodynamics scheme of Hopkins (2015). The code supports GPU execution of the LBVH construction and short-range PP gravity kernel via OpenMP, enabling portability across vendor GPU backends, as well as concurrent CPU hydrodynamics and GPU gravity execution.
+The code has been developed as a testbed for evaluating alternative algorithms on heterogeneous hardware. We use a TreePM gravity split using a Barnes–Hut LBVH tree—a flat, cache-coherent tree structure (Lauterbach et al. 2009; Karras 2012)—combined with the MFM hydrodynamics scheme of Hopkins (2015). The code supports GPU execution of the LBVH construction and short-range TreePM gravity kernel via OpenMP, enabling portability across vendor GPU backends, as well as concurrent CPU hydrodynamics and GPU gravity execution.
 
 This document is organized as follows. Section 2 describes the overall code architecture. Section 3 covers the cosmological framework and unit system. Section 4 describes initial conditions generation. Sections 5 and 6 detail the gravity and LBVH tree solvers. Section 7 covers MFM hydrodynamics. Section 8 addresses thermodynamics, the dual-energy formalism, and the effective equation of state. Section 9 covers radiative cooling. Section 10 describes star formation, supernova feedback, and metal enrichment. Section 11 describes the time integration scheme. Section 12 presents code validation tests. Section 13 discusses performance. Section 14 covers data output.
 
@@ -22,17 +22,17 @@ This document is organized as follows. Section 2 describes the overall code arch
 The code is written in C++17 and relies on the following libraries:
 
 - **OpenMP 5.0+**: CPU thread parallelism and GPU offload.
-- **FFTW3** (Frigo & Johnson 2005): 3D real-to-complex FFTs for the Particle-Mesh solver and cosmological initial conditions, with multi-threaded support.
-- **Eigen 3** (Guennebaud et al. 2010): dense linear algebra for matrix inversion, eigendecomposition, and vector operations used in gradient estimation and reconstruction.
+- **FFTW3** (Frigo & Johnson 2005): 3D real-to-complex FFTs for the Particle-Mesh solver and cosmological initial conditions.
+- **Eigen 3** (Guennebaud et al. 2010): linear algebra for matrix inversion and vector operations used in gradient estimation and reconstruction.
 - **HDF5 / H5Cpp** (The HDF Group): snapshot I/O in a custom HDF5 schema, as well as reading of glass initial condition files and cooling tables.
 
 ### 2.2 Memory Layout
 
-Particle data are stored in Structure-of-Arrays (SoA) layout, with dark matter, gas, and stars held in separate containers. This layout favors SIMD vectorization of inner loops and GPU memory coalescing. Some species like gas or stars carry additional fields.
+Particle data are stored in Structure-of-Arrays (SoA) layout, with dark each species held in separate containers. This layout favors SIMD vectorization of inner loops and GPU memory coalescing. Each species carry additional fields specific to its type.
 
 ### 2.3 Parallelism Model
 
-Shared-memory parallelism is obtained via OpenMP, using dynamic scheduling for irregular neighbor-search kernels and static scheduling for regular loops. When compiled with GPU support, the PP gravity traversal offloads via OpenMP target directives. Unified DM+gas arrays and the LBVH are kept resident in device memory, executing full GPU LBVH construction and traversal. GPU gravity and CPU hydrodynamics are run in parallel by default. The code can also be compiled without GPU support.
+Shared-memory parallelism is obtained via OpenMP, using dynamic scheduling for irregular neighbor-search kernels and static scheduling for regular loops. When compiled with GPU support, the short-range tree gravity traversal offloads via OpenMP target directives. Unified mixed-species particle arrays and the LBVH are kept resident in device memory, executing full GPU LBVH construction and traversal. GPU gravity and CPU hydrodynamics are run in parallel. The code can also be compiled without GPU support.
 
 ### 2.4 Control Flow
 
@@ -49,7 +49,7 @@ while (a < a_end) {
     7. Compute gas density, smoothing lengths h, and B matrices
     (and DM density/h when adaptive DM softening is enabled)
     8. Compute MFM hydro (predict primitives, gradients, Riemann fluxes,
-    metal diffusion) & short-range PP gravity (optionally overlapped on CPU/GPU)
+    metal diffusion) & short-range TreePM gravity (overlapped on GPU)
     9. Kick 2          (half-step gravity + hydro/diffusion impulses + DEF/entropy switch)
     10. Apply radiative cooling
     11. Evaluate stochastic star formation & SNII feedback / metal enrichment
@@ -90,11 +90,11 @@ All positions are stored in comoving coordinates $\mathbf{x} = \mathbf{r}/a$, an
 
 $$\left.\dot{\mathbf{v}}\right\vert{}_{\mathrm{drag}} = -2H(a)\,\mathbf{v}$$
 
-is applied multiplicatively to all particle velocities via the discrete factor $(a / a_\mathrm{next})^2$, where $a_\mathrm{next} = a(1 + H\Delta t/2)$.
+is applied by scaling all particle velocities by $(a / a_{\mathrm{next}})^2$, where $a_{\mathrm{next}} = a(1 + H\Delta t/2)$.
 
 ### 3.3 Internal Unit System and Physical Conversions
 
-Internally, the simulation evolves in dimensionless code units defined by fixing the base domain side length to $1$, the total box mass to $M_\mathrm{tot} = 1$, and the dimensionless Hubble constant to $H_0^\mathrm{code} = \frac{2}{3}\Omega_m^{-1/2}$. Under this normalization, the gravitational constant in code units is fixed to $G = 1/(6\pi)$.
+Internally, the simulation evolves in normalized code units defined by fixing the base domain side length to $1$, the total box mass to $M_\mathrm{tot} = 1$, and the code Hubble constant to $H_0^\mathrm{code} = \frac{2}{3}\Omega_m^{-1/2}$. Under this normalization, the gravitational constant in code units is fixed to $G = 1/(6\pi)$.
 
 To interface with physical quantities (such as the initial power spectrum, radiative cooling tables, temperature floor, and snapshot metadata), the user specifies the physical box size at $a=1$ via the configuration parameter ($L_\mathrm{box}$). This defines the physical equivalence of $1.0$ code unit:
 
@@ -115,7 +115,7 @@ where $\mu = 1.22$ is the mean molecular weight for a neutral primordial H/He pl
 
 ## 4. Initial Conditions
 
-The code is capable of generating initial conditions for cosmological simulations and some typical tests. This section details how the initial conditions are generated for cosmological simulations.
+The code is capable of generating initial conditions for cosmological simulations and some typical tests. This section details how the cosmological initial conditions are generated.
 
 ### 4.1 Power Spectrum
 
@@ -157,32 +157,33 @@ and the comoving velocity field is
 
 $$\mathbf{v}(\mathbf{q}, a) = H(a)\, f(a)\, \mathbf{d}(\mathbf{q}, a).$$
 
-A real-space Gaussian white-noise field is generated on the mesh, transformed to Fourier space via a 3D r2c FFT, scaled by $\sqrt{P(k)}$, deconvolved by the CIC interpolation window ($\mathrm{sinc}^{-2}$ per dimension), transformed back to real space, and interpolated to particle positions using CIC.
+A real-space Gaussian white-noise field is generated on the mesh, transformed to Fourier space via an FFT, scaled by $\sqrt{P(k)}$, deconvolved by the CIC interpolation window ($\mathrm{sinc}^{-2}$ per dimension), transformed back to real space, and interpolated to particle positions using CIC.
 
 
 ## 5. Gravity Solver
 
-### 5.1 PM+PP Force Split
+### 5.1 TreePM Force Split
 
 The total gravitational force on particle $i$ is split into a long-range PM component and a short-range PP component:
 
-$$\mathbf{F}_i = \mathbf{F}_i^\mathrm{PM,long} + \mathbf{F}_i^\mathrm{PP,short}.$$
+$$\mathbf{F}_i = \mathbf{F}_i^\mathrm{PM,long} + \mathbf{F}_i^\mathrm{Tree,short}.$$
 
-The split is defined by a scale radius $r_s = N_\mathrm{smooth}\,\Delta x$, where $\Delta x = 1/N_\mathrm{grid}$ is the PM cell size in code units and $N_\mathrm{smooth} = 1.25$ by default. The PP kernel corrects for the under-resolved near-field that the PM mesh misses, acting within a cutoff radius $r_\mathrm{cut} = 4.5\,r_s$.
+The split is defined by a scale radius $r_s = N_\mathrm{smooth}\,\Delta x$, where $\Delta x = 1/N_\mathrm{grid}$ is the PM cell size in code units and $N_\mathrm{smooth} = 1.25$ by default. The short-range tree solver corrects for the under-resolved near-field that the PM mesh misses, acting within a cutoff radius $r_\mathrm{cut} = 4.5\,r_s$.
 
 ### 5.2 Particle-Mesh Solver
 
 **Mass assignment.** Cloud-In-Cell (CIC) interpolation assigns each particle's mass to the nearest $2^3 = 8$ cell-centered grid nodes, producing a density field $\rho(\mathbf{x})$ on the PM grid.
 
-**Poisson equation.** The gravitational potential is solved in Fourier space via
+**Poisson equation.** The long-range gravitational potential is solved in Fourier space via
 
-$$\hat{\phi}(\mathbf{k}) = -\frac{4\pi G\,\hat{\rho}(\mathbf{k})}{k^2}\, S(\mathbf{k}),$$
+$$\hat{\phi}(\mathbf{k}) = -\frac{4\pi G\,\hat{\rho}(\mathbf{k})}{k^2}\,\frac{\exp(-k^2 r_s^2)}{W_{\mathrm{CIC}}^2(\mathbf{k})},$$
 
-where the Green's function includes a smoothing and deconvolution window
+where the standard $-4\pi G / k^2$ Poisson Green's function is modified by two factors:
 
-$$S(\mathbf{k}) = \frac{\exp(-k^2 r_s^2)}{\mathrm{sinc}^4(k_x\Delta x/2)\,\mathrm{sinc}^4(k_y\Delta x/2)\,\mathrm{sinc}^4(k_z\Delta x/2)},$$
+* **Long-range Gaussian split:** $\exp(-k^2 r_s^2)$ damps modes below the split scale $r_s$, handing off short-range interactions to the PP solver.
+* **CIC deconvolution:** dividing by $W_{\mathrm{CIC}}^2(\mathbf{k})$—where $W_{\mathrm{CIC}}(\mathbf{k}) = \prod_{\alpha \in \{x,y,z\}} \mathrm{sinc}^2(k_\alpha \Delta x / 2)$—compensates for the smoothing introduced by both the CIC mass assignment and the subsequent CIC force interpolation.
 
-which simultaneously deconvolves the CIC mass assignment and force interpolation ($\mathrm{sinc}^{-4}$) and exponentially damps the long-range force below $r_s$ so the PP correction can take over. The $k = 0$ mode is set to zero (periodic boundaries, zero mean field).
+The $\mathbf{k} = \mathbf{0}$ mode is set to zero (periodic boundaries, zero mean field).
 
 **Force from potential.** The comoving acceleration is obtained by differentiating the potential in real space using a 4-point central-difference stencil with $O(\Delta x^4)$ accuracy, scaled by $a^{-3}$:
 
@@ -190,9 +191,9 @@ $$\mathbf{g}(\mathbf{x}_i) = -\frac{1}{a^3\,\Delta x}\left[\frac{2}{3}\left(\phi
 
 applied independently along each axis. The acceleration is then interpolated back to particle positions using the cached CIC weights.
 
-### 5.3 Particle-Particle Short-Range Correction
+### 5.3 Short-Range Tree Force
 
-The PP correction provides the near-field gravity missing from the PM mesh. For each particle pair $(i, j)$ with $r_{ij} < r_\mathrm{cut}$, the short-range correction force is
+The short-range tree force provides the near-field gravity missing from the PM mesh. For each leaf-level particle pair $(i, j)$ with $r_{ij} < r_\mathrm{cut}$, the direct particle–particle (PP) force is
 
 $$\mathbf{F}_{ij}^\mathrm{PP} = -G_\mathrm{com}\, m_i m_j\, \frac{\partial \phi_\mathrm{soft}(r, \varepsilon)}{\partial r}\, f_\mathrm{taper}(r)\,\hat{\mathbf{r}}_{ij},$$
 
@@ -202,13 +203,19 @@ $$f_\mathrm{taper}(r) = \mathrm{erfc}\!\left(\frac{r}{2r_s}\right) + \frac{r}{\s
 
 This splitting is the exact real-space counterpart to the Gaussian-smoothed PM Green's function, ensuring that the long-range and short-range components sum smoothly to the full softened $1/r^2$ force.
 
+When an internal tree node satisfies the Barnes–Hut opening criterion (Section 6.2), its contribution is evaluated as a single monopole of mass $M_\mathrm{node}$ at its center of mass $\mathbf{r}_\mathrm{cm}$:
+
+$$\mathbf{F}_{i,\mathrm{node}} = -G_\mathrm{com}\, m_i M_\mathrm{node}\, \frac{f_\mathrm{taper}(r)}{r^2}\,\hat{\mathbf{r}},$$
+
+where $r = |\mathbf{x}_i - \mathbf{r}_\mathrm{cm}| < r_\mathrm{cut}$. Because the node is guaranteed to lie outside the softening kernel, the unsoftened $1/r^2$ force with the PM taper is exact.
+
 ### 5.4 Gravitational Softening
 
 The force is softened to suppress two-body scattering at scales below the mean inter-particle spacing. The base comoving softening length is
 
 $$\varepsilon_\mathrm{base} = f_\varepsilon\,\bar{d},$$
 
-where $\bar{d} = 1 / N_\mathrm{part,1D}$ is the mean inter-particle spacing in code units and $f_\varepsilon = 0.033$. For scale factors $a > a_\mathrm{cap} = 0.3$, the comoving softening is scaled as $\varepsilon(a) = \varepsilon_\mathrm{base}(a_\mathrm{cap}/a)$ so that the physical softening remains constant, following the convention of Springel (2005).
+where $\bar{d} = 1 / N_\mathrm{part,1D}$ is the mean inter-particle spacing in code units and $f_\varepsilon = 0.033$. For scale factors $a > a_\mathrm{cap}$ (configurable), the comoving softening is scaled as $\varepsilon(a) = \varepsilon_\mathrm{base}(a_\mathrm{cap}/a)$ so that the physical softening remains constant, following the convention of Springel (2005).
 
 The softened gravitational force uses the $1h$-support cubic-spline kernel derivative (Price & Monaghan 2007):
 
@@ -228,11 +235,11 @@ To conserve energy when softening lengths vary in space and time, we include the
 
 $$\xi_i = \frac{m_i h_i}{3\rho_i\Omega_i}\sum_j m_j \frac{\partial\phi(r_{ij}, h_i)}{\partial h_i}\,\mathrm{erfc}\!\left(\frac{r_{ij}}{2r_s}\right)$$
 
-over all neighboring particles (DM, gas, and stars) within $h_i$ (omitting the $\mathrm{erfc}$ factor if PM is disabled), where
+over all neighboring particles (of any species) within $h_i$, where
 
 $$\Omega_i = 1 + \frac{h_i}{3\rho_i}\sum_j m_j \frac{\partial W(r_{ij}, h_i)}{\partial h_i}$$
 
-is the standard $\nabla h$ correction factor (floored at $0.5$ for gas and clamped to $[0.5, 2.0]$ for dark matter). In the force pass, the symmetric correction acceleration
+is the standard $\nabla h$ correction factor (clamped to $[0.5, 2.0]$). In the force pass, the symmetric correction acceleration
 
 $$\mathbf{a}_i^\mathrm{corr} = -\frac{G_\mathrm{com}}{2 m_i} \sum_j \left(m_i \xi_i \frac{\partial W(r_{ij}, \varepsilon_i)}{\partial r} + m_j \xi_j \frac{\partial W(r_{ij}, \varepsilon_j)}{\partial r}\right)\hat{\mathbf{r}}_{ij}$$
 
@@ -242,7 +249,7 @@ is applied to same-species pairs (gas–gas and DM–DM).
 
 ### 6.1 Construction Algorithm
 
-Short-range PP gravity and hydrodynamic neighbor searches use a Linear Bounding Volume Hierarchy (LBVH) built with the Karras (2012) algorithm. Construction proceeds in five stages:
+Short-range TreePM gravity and hydrodynamic neighbor searches use a Linear Bounding Volume Hierarchy (LBVH) built with the Karras (2012) algorithm. Construction proceeds in five stages:
 
 1. **Morton encoding.** Each particle's 3D periodic position is mapped to a 63-bit Morton (Z-order curve) key by interleaving 21-bit fixed-point representations of the three coordinates:
 
@@ -254,17 +261,22 @@ $$z_i = \mathrm{morton3D}(x_i^{(1)}, x_i^{(2)}, x_i^{(3)}) \in [0, 2^{63}).$$
 
 4. **Bounding-box aggregation.** Axis-aligned bounding boxes (AABBs) are propagated bottom-up from leaves (padded by $h_i$ for gas trees) to the root.
 
-5. **Center-of-mass aggregation.** Total mass and center-of-mass $\mathbf{r}_\mathrm{cm}$ are accumulated bottom-up alongside the AABBs to support future multipole extensions.
+5. **Center-of-mass aggregation.** Total mass $M$, center-of-mass $\mathbf{r}_\mathrm{cm}$, and maximum softening length $\varepsilon_{\max}$ are accumulated bottom-up alongside the AABBs for Barnes–Hut monopole evaluation and softening safety.
 
 ### 6.2 Tree Traversal
 
-During PP gravity and hydrodynamic neighbor searches, the tree traversal uses a fixed-size per-thread private stack (size 128) and an exact periodic minimum-distance AABB test. Nodes whose bounding boxes lie outside the search radius ($r_\mathrm{cut}$ for PP gravity, $h_i$ for hydro) are pruned, and all intersecting leaf particles are evaluated directly.
+During short-range neighbor searches, the tree traversal uses a fixed-size per-thread private stack (size 128) and an exact periodic minimum-distance AABB test. Two traversal modes are supported:
 
+* **Exact range search** (hydrodynamics, DM density/$h$, and adaptive softening $\xi_i$): prunes nodes outside the search radius and visits all intersecting leaves directly.
+* **Barnes–Hut tree walk** (short-range TreePM gravity): prunes nodes outside $r_\mathrm{cut}$, and approximates an internal node of maximum AABB side length $s$ as a monopole if both
 
+  $$\frac{s}{d} < \theta \qquad \text{and} \qquad d_\mathrm{box} > \max(\varepsilon_i,\; \varepsilon_{\max,\mathrm{node}}),$$
+
+  where $d$ is the periodic distance to $\mathbf{r}_\mathrm{cm}$, $d_\mathrm{box}$ is the minimum periodic distance to the node's AABB, and $\theta$ is the opening angle. Setting $\theta = 0$ disables monopole approximations and recovers exact PP.
 
 ## 7. Hydrodynamics: Meshless Finite Mass
 
-The hydrodynamics solver implements the Meshless Finite Mass (MFM) method of Hopkins (2015). MFM is a Lagrangian scheme that evolves the fluid equations in conservation form without a fixed mesh, inheriting SPH's Galilean invariance and adaptive resolution while achieving second-order accuracy in smooth flows and accurately capturing shocks via a Riemann solver.
+The hydrodynamics solver implements the Meshless Finite Mass (MFM) method of Hopkins (2015). MFM is a Lagrangian scheme that evolves the fluid equations without a fixed mesh, inheriting SPH's Galilean invariance and adaptive resolution while achieving second-order accuracy in smooth flows and accurately capturing shocks via a Riemann solver.
 
 ### 7.1 Kernel and Density Estimation
 
@@ -358,7 +370,7 @@ The sound speed is $c_i = \sqrt{\gamma P_i/\rho_i}$. The entropic function $A_i 
 
 ### 7.8 Subgrid Turbulent Metal Diffusion
 
-Because MFM has zero mass flux across particle faces, metals injected into gas particles do not mix unless an explicit subgrid diffusion operator is included. We implement isotropic turbulent metal diffusion following Shen, Wadsley & Stinson (2010), Hopkins (2017), and Hopkins et al. (2018).
+Because MFM has zero mass flux across particle faces, metals injected into gas particles do not mix unless an explicit subgrid diffusion operator is included. The code implements isotropic turbulent metal diffusion using the trace-free Smagorinsky model of Shen, Wadsley & Stinson (2010) and Hopkins et al. (2018, Appendix F3), discretized on the MFM faces via a direct two-point flux approximation (see Hopkins 2017).
 
 From each well-conditioned particle's velocity gradients, we construct the trace-free (the sum of its diagonal elements is zero) symmetric shear tensor
 
@@ -370,11 +382,11 @@ $$D_i = C_\mathrm{diff}\, |S_i|\, \tilde{h}_i^2, \qquad |S_i| = \sqrt{2\sum_{\al
 
 with default constant $C_\mathrm{diff} = 0.05$ ($D_i = 0$ for ill-conditioned particles). Because $S_{\alpha\beta}$ is trace-free, pure Hubble expansion produces zero artificial diffusion.
 
-Across each active face $(i, j)$, the conservative metal-mass impulse transferred from $j$ to $i$ over the shortest of their timesteps $\Delta t_\mathrm{int} = \min(\Delta t_i, \Delta t_j)$ is
+Treating metallicity $Z$ as an isotropic passive scalar governed by $\partial(\rho Z)/\partial t = \nabla\cdot(D\rho\nabla Z)$, the MFM face flux is discretized with a direct two-point approximation of the gradient along $\mathbf{x}_{ij}$, $(\nabla Z)_{ij}\cdot\mathbf{A}_{ij} \approx (Z_j - Z_i)(\mathbf{A}_{ij}\cdot\mathbf{x}_{ij})/r_{ij}^2$. Across each active face $(i, j)$, the conservative metal-mass impulse transferred from $j$ to $i$ over $\Delta t_\mathrm{int} = \min(\Delta t_i, \Delta t_j)$ is therefore
 
 $$\Delta M_{Z,ij} = D_{ij}\,\bar{\rho}_{ij}\,\frac{\max(0,\; \mathbf{A}_{ij}\cdot\mathbf{x}_{ij})}{r_{ij}^2}\,(Z_j - Z_i)\,\Delta t_\mathrm{int},$$
 
-where $D_{ij} = \frac{2 D_i D_j}{D_i + D_j}$ is the harmonic-mean diffusivity and $\bar{\rho}_{ij} = \frac{1}{2}(\rho_i + \rho_j)$. To prevent numerical overshooting without imposing an explicit diffusion timestep limiter, each pairwise transfer is capped at
+where $\mathbf{A}_{ij}$ is the effective face area vector (Section 7.4), $D_{ij} = \frac{2 D_i D_j}{D_i + D_j}$ is the harmonic-mean diffusivity, $\bar{\rho}_{ij} = \frac{1}{2}(\rho_i + \rho_j)$, and the $\max(0,\cdot)$ guard prevents anti-diffusion on inverted faces. To prevent numerical overshooting without imposing an explicit diffusion timestep limiter, each pairwise transfer is capped at
 
 $$|\Delta M_{Z,ij}| \le 0.25\,\frac{m_i m_j}{m_i + m_j}\,|Z_j - Z_i|.$$
 
@@ -417,7 +429,7 @@ with default parameters $\gamma_\mathrm{eff} = 4/3$ (maintaining a constant Jean
 
 ### 9.1 Tabulated UV-Background Cooling
 
-The primary cooling model reads pre-computed Grackle-format HDF5 tables (Smith et al. 2017) for the Haardt & Madau (2012; HM2012) UV background, storing primordial and metal cooling and heating rates on a 3D grid over hydrogen number density $\log_{10} n_H\;(\mathrm{cm}^{-3})$, redshift $z$, and temperature $\log_{10} T\;(\mathrm{K})$.
+The cooling model reads pre-computed Grackle-format HDF5 tables (Smith et al. 2017) for the Haardt & Madau (2012; HM2012) UV background, storing primordial and metal cooling and heating rates on a 3D grid over hydrogen number density $\log_{10} n_H\;(\mathrm{cm}^{-3})$, redshift $z$, and temperature $\log_{10} T\;(\mathrm{K})$.
 
 At runtime, the rates are evaluated by trilinear interpolation in $(z,\,\log_{10} n_H,\,\log_{10} T)$ and combined according to local metallicity as
 
@@ -481,7 +493,7 @@ The code uses a second-order Kick-Drift-Kick (KDK) leapfrog integrator. For a st
 
 1. **Kick 1:** Advances particle velocities by $\Delta t/2$ using gravitational accelerations and applies Hubble drag and expansion cooling (saving pre-kick gas snapshots for potential wake-up rollbacks).
 2. **Drift:** Advances all particle comoving positions by $\Delta t$ with periodic wrapping.
-3. **Force & Flux Evaluation:** Updates cosmology, rebuilds LBVH trees, computes PM gravity, solves gas densities and smoothing lengths, predicts gas velocities and adiabatic pressures to the current global time, computes MFM gradients and Riemann impulses, and evaluates PP gravity.
+3. **Force & Flux Evaluation:** Updates cosmology, rebuilds LBVH trees, computes PM gravity, solves gas densities and smoothing lengths, predicts gas velocities and adiabatic pressures to the current global time, computes MFM gradients and Riemann impulses, and evaluates short-range TreePM gravity.
 4. **Kick 2:** Advances particle velocities by $\Delta t/2$ using the new gravitational accelerations, applies the accumulated hydrodynamic and metal-diffusion impulses to gas particles, applies Hubble drag and expansion cooling, and performs DEF/entropy arbitration.
 5. **Cooling:** Applies implicit radiative cooling to active gas particles.
 6. **Star Formation & Feedback:** Evaluates stochastic star formation on active gas particles and triggers Type II supernova thermal feedback and metal enrichment for eligible star particles.
@@ -558,18 +570,18 @@ The 1D cosmological Zel'dovich (1970) pancake test evolves a sinusoidal perturba
 
 ### 13.1 OpenMP Scaling
 
-All major kernels — PP gravity tree-traversal, density iteration, gradient computation, Riemann flux loops, and leapfrog updates — are parallelized with OpenMP. Dynamic scheduling balances load across irregular neighbor counts in clustered regions, while static scheduling with SIMD vectorization minimizes overhead in regular loops.
+All major kernels — short-range tree gravity traversal, density iteration, gradient computation, Riemann flux loops, and leapfrog updates — are parallelized with OpenMP. Dynamic scheduling balances load across irregular neighbor counts in clustered regions, while static scheduling with SIMD vectorization minimizes overhead in regular loops.
 
 ### 13.2 GPU Acceleration
 
-The PP gravity tree traversal offloads to the GPU, avoiding vendor-specific extensions and enabling portability across different GPU backends. Unified particle arrays and the LBVH remain resident on the device, executing the following GPU kernels:
+The TreePM tree traversal offloads to the GPU, avoiding vendor-specific extensions and enabling portability across different GPU backends. Unified particle arrays and the LBVH remain resident on the device, executing the following GPU kernels:
 
 - Bitonic sort for Morton keys: $O(N\log^2 N)$, fully parallel on padded power-of-two buffers.
 - Karras topology build: $O(N)$, highly parallel per internal node.
 - Bottom-up bounding-box and mass sweep: level-synchronous over tree depth.
-- Tree-traversal PP force: one GPU thread per active particle, using a per-thread private stack.
+- TreePM force traversal: one GPU thread per active particle, using a per-thread private stack.
 
-The GPU PP gravity pipeline runs concurrently with the CPU MFM hydrodynamics step.
+The GPU TreePM gravity pipeline runs concurrently with the CPU MFM hydrodynamics step.
 
 ### 13.3 LBVH Cache Efficiency
 
@@ -609,9 +621,10 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 | `[time]` | `a_end` | `1.0` | Final scale factor |
 | `[gravity]` | `comoving_softening_factor` | `0.033` | Softening as fraction of $\bar{d}$ |
 | `[gravity]` | `pm_smoothing_cells` | `1.25` | PM smoothing in cells |
-| `[gravity]` | `cutoff_radius_factor` | `4.5` | PP cutoff in units of $r_s$ |
+| `[gravity]` | `cutoff_radius_factor` | `4.5` | Short-range tree cutoff in units of $r_s$ |
 | `[gravity]` | `use_adaptive_softening_gas` | `false` | Enable adaptive softening for gas |
 | `[gravity]` | `use_adaptive_softening_dm` | `false` | Enable adaptive softening for DM |
+| `[gravity]` | `tree_opening_angle` | `0.5` | Barnes–Hut opening angle $\theta$ ($0$ = exact PP) |
 | `[hydro]` | `target_neighbors` | `32.0` | Target neighbor count $N_\mathrm{ngb}$ |
 | `[hydro]` | `enable_metal_diffusion` | `true` | Enable Smagorinsky turbulent metal diffusion |
 | `[hydro]` | `metal_diffusion_coeff` | `0.05` | Turbulent diffusion constant $C_\mathrm{diff}$ |
@@ -635,6 +648,7 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 
 - Angulo, R. E. & Pontzen, A. 2016, MNRAS Letters, 462, L1
 - Bardeen, J. M., Bond, J. R., Kaiser, N. & Szalay, A. S. 1986, ApJ, 304, 15 (BBKS)
+- Barnes, J. & Hut, P. 1986, Nature, 324, 446
 - Barth, T. J. & Jespersen, D. C. 1989, AIAA Paper 89-0366
 - Bryan, G. L. et al. 1995, Computer Physics Communications, 89, 149
 - Bryan, G. L. et al. 2014, ApJS, 211, 19 (Enzo)

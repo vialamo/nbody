@@ -203,7 +203,7 @@ PM::~PM() {
 void PM::bin_and_assign_mass(SimState& state, const Config& config) {
     rho.setZero();
 
-    ParticleSystem& dm = state.dm;
+    DMParticleSystem& dm = state.dm;
     bin_and_add_mass(config, dm.num_particles, dm.pos_x, dm.pos_y, dm.pos_z,
                      dm.mass, dm.cic_data, rho);
 
@@ -219,7 +219,7 @@ void PM::bin_and_assign_mass(SimState& state, const Config& config) {
 }
 
 void PM::interpolate_forces(SimState& state, const Config& config) {
-    ParticleSystem& dm = state.dm;
+    DMParticleSystem& dm = state.dm;
     ::interpolate_forces(config, dm.num_particles, dm.cic_data, acc_x, acc_y,
                          acc_z, dm.acc_x, dm.acc_y, dm.acc_z);
 

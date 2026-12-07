@@ -81,7 +81,7 @@ TEST_CASE("initialize_state produces physically sound macro-states",
 
     // Initialize the simulation state
     SimState state(config);
-    initialize_state(state, config);
+    Ics::initialize_state(state, config);
 
     SECTION("Conservation of Mass") {
         double conf_total_dm_mass = (config.omega_m - config.omega_baryon) / config.omega_m;
@@ -160,11 +160,11 @@ TEST_CASE("Zeldovich field amplitudes scale perfectly with sigma_8",
 
     // Generate field with base sigma_8
     config.sigma_8 = 0.8;
-    ZeldovichField zf_base = compute_zeldovich_field(start_a, config);
+    Ics::ZeldovichField zf_base = Ics::compute_zeldovich_field(start_a, config);
 
     // Generate field with EXACTLY double the sigma_8
     config.sigma_8 = 1.6;
-    ZeldovichField zf_double = compute_zeldovich_field(start_a, config);
+    Ics::ZeldovichField zf_double = Ics::compute_zeldovich_field(start_a, config);
 
     // Verify mathematical linearity cell-by-cell
     int M3 = config.mesh_size.x * config.mesh_size.y * config.mesh_size.z;
@@ -196,8 +196,8 @@ TEST_CASE("Peculiar velocities exactly obey Zel'dovich kinematics",
 
     // Generate state and grab the Zeldovich field growth rate
     SimState state(config);
-    initialize_state(state, config);
-    ZeldovichField zf = compute_zeldovich_field(config.a_start, config);
+    Ics::initialize_state(state, config);
+    Ics::ZeldovichField zf = Ics::compute_zeldovich_field(config.a_start, config);
 
     double H = state.hubble_param;
     double f = zf.f;
@@ -251,7 +251,7 @@ TEST_CASE("Zeldovich field has zero mean (k=0 mode is dead)",
     config.seed = 42;
     config.compute_derived_data();
 
-    ZeldovichField zf = compute_zeldovich_field(0.02, config);
+    Ics::ZeldovichField zf = Ics::compute_zeldovich_field(0.02, config);
 
     double sum_dx = 0.0, sum_dy = 0.0, sum_dz = 0.0;
     int M3 = config.mesh_size.x * config.mesh_size.y * config.mesh_size.z;

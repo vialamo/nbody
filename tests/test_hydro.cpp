@@ -8,7 +8,6 @@
 #include "kernels.h"
 #include "gas.h"
 #include "math_utils.h"
-#include "particles.h"
 #include "reconstruction.h"
 
 namespace HydroSolver {

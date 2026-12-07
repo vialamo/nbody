@@ -6,7 +6,7 @@
 #endif
 
 // Calculates the shortest distance between two points in a periodic domain
-#ifdef USE_GPU
+#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp declare target
 #endif
 inline double periodic_displacement(double dx, double domain_size) {
@@ -15,7 +15,7 @@ inline double periodic_displacement(double dx, double domain_size) {
     dx = (dx < -half_domain) ? dx + domain_size : dx;
     return dx;
 }
-#ifdef USE_GPU
+#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp end declare target
 #endif
 
@@ -35,7 +35,9 @@ inline uint64_t morton3D(uint32_t x, uint32_t y, uint32_t z) {
     return (splitBy3(x) | (splitBy3(y) << 1) | (splitBy3(z) << 2));
 }
 
+#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp declare target
+#endif
 inline double min_periodic_dist_sq(double p, double min_b, double max_b,
                                    double domain) {
     // Standard distance to AABB
@@ -63,4 +65,6 @@ inline double min_periodic_dist_sq(double p, double min_b, double max_b,
     double min_d = std::min(d, std::min(d_wrapped_left, d_wrapped_right));
     return min_d * min_d;
 }
+#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp end declare target
+#endif

@@ -74,6 +74,7 @@ struct Config {
     bool use_pp = true;
     double cutoff_radius_factor = 4.5;
     double pm_smoothing_cells = 1.25;
+    double tree_opening_angle = 0.5;
 
     // Initial conditions
     InitialSetup initial_setup = InitialSetup::Cosmological;
@@ -191,6 +192,8 @@ struct Config {
     Vec3 domain_size;
     static constexpr double density_floor = 1e-12;
     static constexpr double max_expansion_step = 0.01;
+    static constexpr double omega_min = 0.5;
+    static constexpr double omega_max = 2.0;
 #ifdef USE_GPU
     static constexpr bool using_GPU = true;
 #else

@@ -5,7 +5,7 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-#ifdef USE_GPU
+#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp declare target
 #endif
 
@@ -122,6 +122,6 @@ inline double gravity_dphi_dh(double r, double h) {
 
 }  // namespace Kernels
 
-#ifdef USE_GPU
+#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp end declare target
 #endif

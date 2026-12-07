@@ -1,6 +1,8 @@
 #pragma once
 #include "state.h"
 
+namespace Ics {
+
 void initialize_state(SimState& state, Config& config);
 
 struct ZeldovichField {
@@ -12,3 +14,5 @@ struct ZeldovichField {
 
 ZeldovichField compute_zeldovich_field(double scale_factor,
                                        const Config& config);
+
+}  // namespace Ics

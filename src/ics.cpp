@@ -10,12 +10,13 @@
 #include "cooling.h"
 #include "cosmology.h"
 #include "diagnostics.h"
+#include "dm.h"
 #include "hdf5_reader.h"
 #include "integrator.h"
 #include "math_utils.h"
-#include "particles.h"
 #include "thermodynamics.h"
 
+namespace Ics {
 namespace GlassUtils {
 
 constexpr int MIN_SIZE = 8;
@@ -1462,3 +1463,5 @@ void initialize_state(SimState& state, Config& config) {
         initialize_zeldovich_pancake(state, config);
     }
 }
+
+}  // namespace Ics

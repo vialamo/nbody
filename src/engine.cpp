@@ -24,7 +24,7 @@ uint64_t get_next_sync_ti(const std::vector<uint64_t>& ti_end,
 
 SimulationEngine::SimulationEngine(Config& conf, const std::string& run_dir)
     : config(conf), logger(run_dir), h5_writer(run_dir, conf), state(conf) {
-    initialize_state(state, conf);
+    Ics::initialize_state(state, conf);
     integrator.initialize(state, config);
 
     // Determine initial timestep

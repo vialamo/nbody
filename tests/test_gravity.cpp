@@ -3,8 +3,8 @@
 
 #include "config.h"
 #include "diagnostics.h"
+#include "dm.h"
 #include "gravity.h"
-#include "particles.h"
 #include "pm.h"
 #include "state.h"
 

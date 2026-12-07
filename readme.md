@@ -1,11 +1,11 @@
 # Cosmological Code
 
-This repository contains a Tree-accelerated P³M/MFM cosmological C++ code, along with documentation that explains the underlying physics and algorithms.
+This repository contains a TreePM/MFM cosmological C++ code, along with documentation that explains the underlying physics and algorithms.
 
 ## Key Features
 
 * **Gravity Solvers:**
-    * **Tree-accelerated P³M Gravity:** Fourier-Split solver combining an FFT-based Particle-Mesh (PM) for long-range forces with a Linear Bounding Volume Hierarchy (LBVH) tree for short-range PP interactions.
+    * **TreePM Gravity:** Fourier-split solver combining an FFT-based Particle-Mesh (PM) for long-range forces with a Barnes–Hut Linear Bounding Volume Hierarchy (LBVH) tree for short-range interactions.
 * **Cosmology:**
     * **Integration:** Supports generalized flat $\Lambda\text{CDM}$ cosmologies (including Einstein-de Sitter) using a Kick-Drift-Kick (KDK) scheme.
     * **Initial Conditions:** Includes native generation of initial conditions for cosmological simulations (via the Zel'dovich Approximation and the BBKS transfer function) and a set of typical tests.
@@ -13,7 +13,7 @@ This repository contains a Tree-accelerated P³M/MFM cosmological C++ code, alon
     * **MFM Solver:** Implements a Lagrangian **Meshless Finite Mass (MFM)** particle-based solver.
     * **HLLC and exact Riemann Solvers:** Implements both the Harten-Lax-van Leer-Contact (HLLC) approximate solver and an exact Riemann solver to compute fluxes.
     * **Radiative Thermodynamics:** Features a table-based model that incorporates metallicity-dependent cooling and cosmic ultraviolet background (UVB) heating. The code uses the Dual Energy Formalism and an entropy switch to avoid internal energy corruption.
-    * **Metal Enrichment & Diffusion:** Tracks metallicity across gas and star particles, combining smooth SNII metal injection with conservative Smagorinsky-style subgrid turbulent diffusion across MFM faces.
+    * **Metal Enrichment & Diffusion:** Tracks metallicity across gas and star particles, combining smooth SNII metal injection with conservative Smagorinsky-style subgrid turbulent diffusion.
 * **Star Formation & Feedback:**
     * **Stochastic Star Formation:** Converts cold, dense gas into collisionless star particles using a threshold-based stochastic Schmidt-law model on top of a polytropic effective equation of state (eEOS).
     * **Supernova Feedback:** Implements stochastic thermal Type II supernova (SNII) feedback to heat the surrounding ISM and prevent numerical overcooling.
@@ -171,6 +171,7 @@ Defines the cosmological model of the universe.
 * **`use_pp`**: Boolean. Enables the short-range Particle-Particle (PP) direct summation for sub-grid resolution.
 * **`pm_smoothing_cells`**: The scale ($r_s$) of the Fourier-space Gaussian filter, defined in units of grid cells. Determines how smoothly the grid force is blunted to avoid anisotropic grid artifacts.
 * **`cutoff_radius_factor`**: A multiplier that defines the cutoff radius relative to the smoothing scale ($r_c = \text{factor} \times r_s$). Because the short-range force is an erfc exponential decay, the cutoff must be placed far enough out to avoid force discontinuity.
+* **`tree_opening_angle`**: Barnes–Hut opening angle ($\theta$) for the TreePM short-range gravity solver. An internal LBVH node of size $s$ at distance $d$ is approximated as a monopole when $s / d < \theta$ and the node does not overlap the particle's or node's softening radius. Smaller values improve force accuracy at the cost of runtime. Set to `0.0` to disable monopole approximations and force exact particle–particle (PP) evaluation.
 
 ### `[initial_conditions]`
 
@@ -199,7 +200,7 @@ Configures the fluid dynamics solver for the baryonic gas.
 * **`pairwise_limiter_psi1`**: Controls the primary bounding envelope of the pairwise TVD face limiter. Defines the maximum allowed overshoot for the reconstructed face states relative to the absolute scalar differences between interacting particles (standard default is 0.5).
 * **`pairwise_limiter_psi2`**: Controls the secondary bounding envelope of the pairwise TVD face limiter. It restricts the extrapolated state relative to the linearly interpolated midpoint between particles (typical value is 0.25). Set to a very large value, alongside `psi1` and a high `beta`, to bypass all TVD constraints and achieve an unlimited second-order reconstruction.
 * **`enable_metal_diffusion`**: Boolean. If `true`, activates conservative subgrid turbulent metal diffusion across MFM faces using a Smagorinsky eddy-diffusivity model.
-* **`metal_diffusion_coeff`**: Float. Dimensionless Smagorinsky diffusion constant ($C_{\text{diff}}$) controlling the strength of turbulent metal mixing between neighboring gas particles. *(Default: `0.05`)*
+* **`metal_diffusion_coeff`**: Dimensionless Smagorinsky diffusion constant ($C_{\text{diff}}$) controlling the strength of turbulent metal mixing between neighboring gas particles. *(Default: `0.05`)*
 
 ### `[thermodynamics]`
 
@@ -342,4 +343,4 @@ This data is exported as 1D arrays where each index corresponds to a star partic
 * **`metal_frac`**: The dimensionless mass fraction of metals ($Z$). No conversions are needed.
 * **`birth_time`**: The simulation time (in code units) at which each star particle was formed. Used to track stellar age for supernova feedback events.
 * **`initial_mass`**: The mass of each star particle at the time of its formation (in code units), used to calculate supernova energy and metal yields.
-* **`has_exploded`**: A boolean flag (`0` or `1`) indicating whether the star particle has already undergone its Type II supernova feedback and metal enrichment event. No conversions are needed.
+* **`has_exploded`**: A boolean flag (`0` or `1`) indicating whether the star particle has already undergone its Type II supernova feedback and metal enrichment event.

@@ -217,7 +217,6 @@ void compute_density_and_h(GasParticleSystem& gas, const Config& config,
     gas.min_h_cap = min_h_cap;
 
     constexpr double sphere_volume_factor = (4.0 / 3.0) * M_PI;
-    constexpr double omega_floor = 0.5;
 
     size_t num_h_clamped = 0;
     size_t num_non_converged = 0;
@@ -362,7 +361,8 @@ void compute_density_and_h(GasParticleSystem& gas, const Config& config,
                 (number_density > 0.0)
                     ? (1.0 + (h_guess / (3.0 * number_density)) * dn_dh)
                     : 1.0;
-            gas.omega[i] = (omega_val > omega_floor) ? omega_val : 1.0;
+            gas.omega[i] =
+                std::clamp(omega_val, config.omega_min, config.omega_max);
             particle_target_N[i] = current_target_N;  // Save for Pass 2
 
             if (h_clamped) num_h_clamped++;
@@ -478,7 +478,8 @@ void compute_density_and_h(GasParticleSystem& gas, const Config& config,
                     (number_density > 0.0)
                         ? (1.0 + (h_guess / (3.0 * number_density)) * dn_dh)
                         : 1.0;
-                gas.omega[i] = (omega_val > omega_floor) ? omega_val : 1.0;
+                gas.omega[i] =
+                    std::clamp(omega_val, config.omega_min, config.omega_max);
 
                 if (h_clamped && h_guess >= max_h_cap) break;
             } else {

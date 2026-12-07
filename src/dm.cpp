@@ -1,4 +1,4 @@
-#include "particles.h"
+#include "dm.h"
 
 #include <omp.h>
 
@@ -6,107 +6,35 @@
 
 #include "config.h"
 
-ParticleSystem::ParticleSystem(const Config& config) {
-    cic_data.reserve(config.num_dm_particles);
-
-    pos_x.reserve(config.num_dm_particles);
-    pos_y.reserve(config.num_dm_particles);
-    pos_z.reserve(config.num_dm_particles);
-
-    vel_x.reserve(config.num_dm_particles);
-    vel_y.reserve(config.num_dm_particles);
-    vel_z.reserve(config.num_dm_particles);
-
-    acc_x.reserve(config.num_dm_particles);
-    acc_y.reserve(config.num_dm_particles);
-    acc_z.reserve(config.num_dm_particles);
-
-    mass.reserve(config.num_dm_particles);
+DMParticleSystem::DMParticleSystem(const Config& config) {
+    reserve_base(config.num_dm_particles);
 
     h.reserve(config.num_dm_particles);
     rho.reserve(config.num_dm_particles);
     omega.reserve(config.num_dm_particles);
-
-    size_t num_nodes = 2 * config.num_dm_particles - 1;
-    if (config.num_dm_particles > 0) {
-        morton_codes.reserve(config.num_dm_particles);
-        sorted_indices.reserve(config.num_dm_particles);
-        bvh_nodes.reserve(num_nodes);
-    }
-
-    is_active.reserve(config.num_dm_particles);
-    active_indices.reserve(config.num_dm_particles);
-
-    ti_step.reserve(config.num_dm_particles);
-    ti_current.reserve(config.num_dm_particles);
-    ti_end.reserve(config.num_dm_particles);
 }
 
-void ParticleSystem::add_particle(double px, double py, double pz, double vx,
-                                  double vy, double vz, double m) {
-    pos_x.push_back(px);
-    pos_y.push_back(py);
-    pos_z.push_back(pz);
-    vel_x.push_back(vx);
-    vel_y.push_back(vy);
-    vel_z.push_back(vz);
-    acc_x.push_back(0.0);
-    acc_y.push_back(0.0);
-    acc_z.push_back(0.0);
-    mass.push_back(m);
+void DMParticleSystem::add_particle(double px, double py, double pz, double vx,
+                                    double vy, double vz, double m) {
+    add_base_particle(px, py, pz, vx, vy, vz, 0, 0, 0, m);
 
     h.push_back(0.05);
     rho.push_back(0.0);
     omega.push_back(1.0);
-
-    ti_step.push_back(0);
-    ti_current.push_back(0);
-    ti_end.push_back(0);
-
-    cic_data.push_back({});
-
-    is_active.push_back(1);
-    active_indices.push_back(num_particles);
-
-    num_particles++;
 }
 
-void ParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
+void DMParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     if (num_particles == 0) return;
 
+    sort_base_arrays(sorted_indices);
+
     // Doubles
-    permute_array(pos_x, scratch_double, sorted_indices);
-    permute_array(pos_y, scratch_double, sorted_indices);
-    permute_array(pos_z, scratch_double, sorted_indices);
-    permute_array(vel_x, scratch_double, sorted_indices);
-    permute_array(vel_y, scratch_double, sorted_indices);
-    permute_array(vel_z, scratch_double, sorted_indices);
-    permute_array(acc_x, scratch_double, sorted_indices);
-    permute_array(acc_y, scratch_double, sorted_indices);
-    permute_array(acc_z, scratch_double, sorted_indices);
-    permute_array(mass, scratch_double, sorted_indices);
     permute_array(h, scratch_double, sorted_indices);
     permute_array(rho, scratch_double, sorted_indices);
     permute_array(omega, scratch_double, sorted_indices);
-
-    // Integers & flags
-    permute_array(ti_step, scratch_uint64, sorted_indices);
-    permute_array(ti_current, scratch_uint64, sorted_indices);
-    permute_array(ti_end, scratch_uint64, sorted_indices);
-    permute_array(is_active, scratch_uint8, sorted_indices);
-
-    // Others
-    permute_array(cic_data, scratch_cic, sorted_indices);
-
-    active_indices.clear();
-    for (size_t i = 0; i < num_particles; ++i) {
-        if (is_active[i]) {
-            active_indices.push_back(i);
-        }
-    }
 }
 
-void ParticleSystem::build_lbvh(const Config& config) {
+void DMParticleSystem::build_lbvh(const Config& config) {
     if (num_particles == 0) return;
 
     // Generate Morton codes
@@ -122,7 +50,7 @@ void ParticleSystem::build_lbvh(const Config& config) {
                                        nullptr, morton_codes, bvh_nodes);
 }
 
-void ParticleSystem::sync_and_activate(uint64_t ti_dt, const Config& config) {
+void DMParticleSystem::sync_and_activate(uint64_t ti_dt, const Config& config) {
     if (!config.individual_particle_timesteps) {
         ti_global_time += ti_dt;
         for (size_t i = 0; i < num_particles; ++i) {
@@ -160,9 +88,9 @@ void ParticleSystem::sync_and_activate(uint64_t ti_dt, const Config& config) {
     }
 }
 
-void ParticleSystem::update_particle_timesteps(const Config& config,
-                                               double softening_length,
-                                               double hubble_param) {
+void DMParticleSystem::update_particle_timesteps(const Config& config,
+                                                 double softening_length,
+                                                 double hubble_param) {
     if (num_particles == 0) return;
 
     double dt_max = config.fixed_dt;

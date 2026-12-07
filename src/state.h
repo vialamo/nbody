@@ -3,9 +3,9 @@
 
 #include "config.h"
 #include "cooling.h"
+#include "dm.h"
 #include "gas.h"
 #include "gravity.h"
-#include "particles.h"
 #include "pm.h"
 #include "star.h"
 #include "star_formation.h"
@@ -18,7 +18,7 @@ struct SimState {
     double scale_factor = 1.0;
     double hubble_param = 0.0;
 
-    ParticleSystem dm;
+    DMParticleSystem dm;
     GasParticleSystem gas;
     StarParticleSystem stars;
     Cooling cooling;
@@ -36,4 +36,11 @@ struct SimState {
           gravity(),
           star_formation(config),
           stellar_feedback(config) {}
+
+    template <typename Func>
+    void for_each_species(Func&& f) {
+        f(dm);
+        f(gas);
+        f(stars);
+    }
 };
