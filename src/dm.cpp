@@ -53,10 +53,12 @@ void DMParticleSystem::build_lbvh(const Config& config) {
 void DMParticleSystem::sync_and_activate(uint64_t ti_dt, const Config& config) {
     if (!config.individual_particle_timesteps) {
         ti_global_time += ti_dt;
+        active_indices.clear();
         for (size_t i = 0; i < num_particles; ++i) {
             is_active[i] = 1;
             ti_step[i] = ti_dt;
             ti_end[i] = ti_global_time;
+            active_indices.push_back(i);
         }
         return;
     }

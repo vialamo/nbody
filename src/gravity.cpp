@@ -848,7 +848,7 @@ void GravitySolver::update_softening(double a, const Config& config) {
 }
 
 void GravitySolver::reset_accels(SimState& state, const Config& config) const {
-    state.for_each_species([](ParticleBase& p) { p.reset_accels(); });
+    state.for_each_species([](ParticleBase& p) { p.reset_active_accels(); });
 }
 
 GravitySolver::GravitySolver() {}

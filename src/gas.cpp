@@ -213,11 +213,13 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
                                           const Config& config) {
     if (!config.individual_particle_timesteps) {
         ti_global_time += ti_dt;
+        active_indices.clear();
         for (size_t i = 0; i < num_particles; ++i) {
             is_active[i] = 1;
             ti_step[i] = ti_dt;
             ti_end[i] = ti_global_time;
             needs_wakeup[i] = 0;
+            active_indices.push_back(i);
         }
         return;
     }

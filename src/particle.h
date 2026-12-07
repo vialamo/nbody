@@ -39,10 +39,16 @@ class ParticleBase {
 
     size_t get_num_active() const { return active_indices.size(); }
 
-    void reset_accels() {
-        std::fill(acc_x.begin(), acc_x.end(), 0.0);
-        std::fill(acc_y.begin(), acc_y.end(), 0.0);
-        std::fill(acc_z.begin(), acc_z.end(), 0.0);
+    void reset_active_accels() {
+        size_t num_active = get_num_active();
+        if (num_active == 0) return;
+#pragma omp parallel for schedule(static)
+        for (size_t k = 0; k < num_active; ++k) {
+            const size_t i = active_indices[k];
+            acc_x[i] = 0.0;
+            acc_y[i] = 0.0;
+            acc_z[i] = 0.0;
+        }
     }
 
     ParticleView view() {

@@ -91,20 +91,23 @@ void bin_and_add_mass(const Config& config, size_t num_particles,
     }
 }
 
-void interpolate_forces(const Config& config, size_t num_particles,
+void interpolate_forces(const Config& config,
+                        const std::vector<int>& active_indices,
                         const std::vector<CIC_Data>& cic_data,
                         const PM::Grid3D& ax_grid, const PM::Grid3D& ay_grid,
                         const PM::Grid3D& az_grid, std::vector<double>& acc_x,
                         std::vector<double>& acc_y,
                         std::vector<double>& acc_z) {
-    if (num_particles == 0) return;
+    if (active_indices.empty()) return;
 
+    const size_t num_particles = active_indices.size();
     const int Nx = config.mesh_size.x;
     const int Ny = config.mesh_size.y;
     const int Nz = config.mesh_size.z;
 
 #pragma omp parallel for schedule(static)
-    for (size_t i = 0; i < num_particles; ++i) {
+    for (size_t k = 0; k < num_particles; ++k) {
+        const size_t i = active_indices[k];
         const auto& cd = cic_data[i];
 
         int ix0 = (cd.ix + Nx) % Nx, ix1 = (cd.ix + 1 + Nx) % Nx;
@@ -220,15 +223,15 @@ void PM::bin_and_assign_mass(SimState& state, const Config& config) {
 
 void PM::interpolate_forces(SimState& state, const Config& config) {
     DMParticleSystem& dm = state.dm;
-    ::interpolate_forces(config, dm.num_particles, dm.cic_data, acc_x, acc_y,
+    ::interpolate_forces(config, dm.active_indices, dm.cic_data, acc_x, acc_y,
                          acc_z, dm.acc_x, dm.acc_y, dm.acc_z);
 
     GasParticleSystem& gas = state.gas;
-    ::interpolate_forces(config, gas.num_particles, gas.cic_data, acc_x, acc_y,
+    ::interpolate_forces(config, gas.active_indices, gas.cic_data, acc_x, acc_y,
                          acc_z, gas.acc_x, gas.acc_y, gas.acc_z);
 
     StarParticleSystem& stars = state.stars;
-    ::interpolate_forces(config, stars.num_particles, stars.cic_data, acc_x,
+    ::interpolate_forces(config, stars.active_indices, stars.cic_data, acc_x,
                          acc_y, acc_z, stars.acc_x, stars.acc_y, stars.acc_z);
 }
 

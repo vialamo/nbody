@@ -26,21 +26,30 @@ void compute_morton_and_sort_indices_cpu(
     double inv_domain_y = 1.0 / domain_size.y;
     double inv_domain_z = 1.0 / domain_size.z;
     double bound = 2097152.0;
+    constexpr uint32_t ubound = 2097151u;
 
 #pragma omp parallel for schedule(static)
     for (size_t i = 0; i < num_particles; ++i) {
         uint32_t x = static_cast<uint32_t>(
             fmod(pos_x[i] * inv_domain_x + 1.0, 1.0) * bound);
+        if (x > ubound) x = ubound;
         uint32_t y = static_cast<uint32_t>(
             fmod(pos_y[i] * inv_domain_y + 1.0, 1.0) * bound);
+        if (y > ubound) y = ubound;
         uint32_t z = static_cast<uint32_t>(
             fmod(pos_z[i] * inv_domain_z + 1.0, 1.0) * bound);
+        if (z > ubound) z = ubound;
         morton_codes[i] = morton3D(x, y, z);
     }
 
     std::iota(sorted_indices, sorted_indices + num_particles, 0);
     std::sort(sorted_indices, sorted_indices + num_particles,
-              [&](int a, int b) { return morton_codes[a] < morton_codes[b]; });
+              [&](int a, int b) {
+                  if (morton_codes[a] != morton_codes[b]) {
+                      return morton_codes[a] < morton_codes[b];
+                  }
+                  return a < b;
+              });
 
     std::vector<uint64_t> sorted_morton(num_particles);
     for (size_t i = 0; i < num_particles; ++i) {
@@ -305,6 +314,7 @@ void compute_morton_and_sort_indices(Workspace& ws, size_t num_particles,
     double inv_domain_y = 1.0 / domain_size.y;
     double inv_domain_z = 1.0 / domain_size.z;
     double bound = 2097152.0;
+    constexpr uint32_t ubound = 2097151u;
 
     // Generate Morton codes and initialize indices on the GPU
 #pragma omp target teams distribute parallel for is_device_ptr( \
@@ -312,10 +322,13 @@ void compute_morton_and_sort_indices(Workspace& ws, size_t num_particles,
     for (size_t i = 0; i < num_particles; ++i) {
         uint32_t x = static_cast<uint32_t>(
             fmod(pos_x[i] * inv_domain_x + 1.0, 1.0) * bound);
+        if (x > ubound) x = ubound;
         uint32_t y = static_cast<uint32_t>(
             fmod(pos_y[i] * inv_domain_y + 1.0, 1.0) * bound);
+        if (y > ubound) y = ubound;
         uint32_t z = static_cast<uint32_t>(
             fmod(pos_z[i] * inv_domain_z + 1.0, 1.0) * bound);
+        if (z > ubound) z = ubound;
         morton_codes[i] = morton3D(x, y, z);
         sorted_indices[i] = static_cast<int>(i);
     }
@@ -346,7 +359,7 @@ void compute_morton_and_sort_indices(Workspace& ws, size_t num_particles,
         d_padded_morton, d_padded_indices)
     for (size_t i = 0; i < padded_n; ++i) {
         d_padded_morton[i] = UINT64_MAX;
-        d_padded_indices[i] = -1;
+        d_padded_indices[i] = INT32_MAX;
     }
 
     // Copy actual particles into the padded buffers
@@ -368,8 +381,11 @@ void compute_morton_and_sort_indices(Workspace& ws, size_t num_particles,
                     bool ascending = ((i & k) == 0);
                     uint64_t val_i = d_padded_morton[i];
                     uint64_t val_ixj = d_padded_morton[ixj];
+                    int idx_i = d_padded_indices[i];
+                    int idx_ixj = d_padded_indices[ixj];
 
-                    if ((val_i > val_ixj) == ascending) {
+                    if (((val_i > val_ixj) ||
+                         (val_i == val_ixj && idx_i > idx_ixj)) == ascending) {
                         d_padded_morton[i] = val_ixj;
                         d_padded_morton[ixj] = val_i;
                         int temp_idx = d_padded_indices[i];
