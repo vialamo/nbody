@@ -3,8 +3,12 @@
 #include <fftw3.h>
 #include <omp.h>
 
+#include <algorithm>
+#include <cmath>
+#include <complex>
 #include <filesystem>
 #include <random>
+#include <vector>
 
 #include "constants.h"
 #include "cooling.h"
@@ -99,22 +103,27 @@ double compute_normalization_constant(const Config& config) {
     return (config.sigma_8 * config.sigma_8) / unnorm_variance;
 }
 
-// Evaluates the continuous Zel'dovich field at arbitrary coordinates
-// using Cloud-In-Cell (CIC) interpolation
-Vec3 sample_zeldovich_cic(double qx, double qy, double qz,
-                          const ZeldovichField& zf, double cell_size,
+struct SampledLPT {
+    Vec3 pos_disp;
+    Vec3 vel_disp;
+};
+
+// Evaluates the continuous 2LPT displacement and velocity fields at arbitrary
+// Lagrangian coordinates using Cloud-In-Cell (CIC) interpolation
+SampledLPT sample_lpt_cic(double qx, double qy, double qz,
+                          const ZeldovichField& zf, const Vec3& domain_size,
                           const Vec3i& M) {
     int Mx = M.x;
     int My = M.y;
     int Mz = M.z;
 
-    double x_idx = qx / cell_size;
-    double y_idx = qy / cell_size;
-    double z_idx = qz / cell_size;
+    double x_idx = qx * (static_cast<double>(Mx) / domain_size.x);
+    double y_idx = qy * (static_cast<double>(My) / domain_size.y);
+    double z_idx = qz * (static_cast<double>(Mz) / domain_size.z);
 
-    int ix = static_cast<int>(x_idx);
-    int iy = static_cast<int>(y_idx);
-    int iz = static_cast<int>(z_idx);
+    int ix = static_cast<int>(std::floor(x_idx));
+    int iy = static_cast<int>(std::floor(y_idx));
+    int iz = static_cast<int>(std::floor(z_idx));
 
     double frac_x = x_idx - ix;
     double frac_y = y_idx - iy;
@@ -129,25 +138,33 @@ Vec3 sample_zeldovich_cic(double qx, double qy, double qz,
     double w011 = (1.0 - frac_x) * frac_y * frac_z;
     double w111 = frac_x * frac_y * frac_z;
 
-    int ix0 = (ix + Mx) % Mx, ix1 = (ix + 1 + Mx) % Mx;
-    int iy0 = (iy + My) % My, iy1 = (iy + 1 + My) % My;
-    int iz0 = (iz + Mz) % Mz, iz1 = (iz + 1 + Mz) % Mz;
+    int ix0 = ((ix % Mx) + Mx) % Mx;
+    int ix1 = (ix0 + 1) % Mx;
+    int iy0 = ((iy % My) + My) % My;
+    int iy1 = (iy0 + 1) % My;
+    int iz0 = ((iz % Mz) + Mz) % Mz;
+    int iz1 = (iz0 + 1) % Mz;
 
-    int stride_x = static_cast<int>(My * Mz);
-    int stride_y = static_cast<int>(Mz);
+    size_t stride_x = static_cast<size_t>(My) * Mz;
+    size_t stride_y = static_cast<size_t>(Mz);
+
+    size_t c000 = ix0 * stride_x + iy0 * stride_y + iz0;
+    size_t c100 = ix1 * stride_x + iy0 * stride_y + iz0;
+    size_t c010 = ix0 * stride_x + iy1 * stride_y + iz0;
+    size_t c110 = ix1 * stride_x + iy1 * stride_y + iz0;
+    size_t c001 = ix0 * stride_x + iy0 * stride_y + iz1;
+    size_t c101 = ix1 * stride_x + iy0 * stride_y + iz1;
+    size_t c011 = ix0 * stride_x + iy1 * stride_y + iz1;
+    size_t c111 = ix1 * stride_x + iy1 * stride_y + iz1;
 
     auto interp = [&](const std::vector<double>& field) {
-        return field[ix0 * stride_x + iy0 * stride_y + iz0] * w000 +
-               field[ix1 * stride_x + iy0 * stride_y + iz0] * w100 +
-               field[ix0 * stride_x + iy1 * stride_y + iz0] * w010 +
-               field[ix1 * stride_x + iy1 * stride_y + iz0] * w110 +
-               field[ix0 * stride_x + iy0 * stride_y + iz1] * w001 +
-               field[ix1 * stride_x + iy0 * stride_y + iz1] * w101 +
-               field[ix0 * stride_x + iy1 * stride_y + iz1] * w011 +
-               field[ix1 * stride_x + iy1 * stride_y + iz1] * w111;
+        return field[c000] * w000 + field[c100] * w100 + field[c010] * w010 +
+               field[c110] * w110 + field[c001] * w001 + field[c101] * w101 +
+               field[c011] * w011 + field[c111] * w111;
     };
 
-    return {interp(zf.dx), interp(zf.dy), interp(zf.dz)};
+    return {{interp(zf.dx), interp(zf.dy), interp(zf.dz)},
+            {interp(zf.vel_dx), interp(zf.vel_dy), interp(zf.vel_dz)}};
 }
 
 void initialize_dm(SimState& state, const Config& config,
@@ -188,19 +205,23 @@ void initialize_dm(SimState& state, const Config& config,
                         double qy = ty * L_block + glass.pos_y[p] * L_block;
                         double qz = tz * L_block + glass.pos_z[p] * L_block;
 
-                        Vec3 d = sample_zeldovich_cic(qx, qy, qz, zf, cell_size,
-                                                      config.mesh_size);
+                        SampledLPT lpt =
+                            sample_lpt_cic(qx, qy, qz, zf, config.domain_size,
+                                           config.mesh_size);
 
-                        double p_x = std::fmod(qx + d.x + config.domain_size.x,
-                                               config.domain_size.x);
-                        double p_y = std::fmod(qy + d.y + config.domain_size.y,
-                                               config.domain_size.y);
-                        double p_z = std::fmod(qz + d.z + config.domain_size.z,
-                                               config.domain_size.z);
+                        double p_x = std::fmod(
+                            qx + lpt.pos_disp.x + config.domain_size.x,
+                            config.domain_size.x);
+                        double p_y = std::fmod(
+                            qy + lpt.pos_disp.y + config.domain_size.y,
+                            config.domain_size.y);
+                        double p_z = std::fmod(
+                            qz + lpt.pos_disp.z + config.domain_size.z,
+                            config.domain_size.z);
 
-                        double v_x = state.hubble_param * d.x * zf.f;
-                        double v_y = state.hubble_param * d.y * zf.f;
-                        double v_z = state.hubble_param * d.z * zf.f;
+                        double v_x = state.hubble_param * lpt.vel_disp.x;
+                        double v_y = state.hubble_param * lpt.vel_disp.y;
+                        double v_z = state.hubble_param * lpt.vel_disp.z;
 
                         state.dm.add_particle(p_x, p_y, p_z, v_x, v_y, v_z,
                                               dm_particle_mass);
@@ -233,19 +254,22 @@ void initialize_dm(SimState& state, const Config& config,
                     double qy = (j + 0.5) * spacing;
                     double qz = (k + 0.5) * spacing;
 
-                    Vec3 d = sample_zeldovich_cic(qx, qy, qz, zf, cell_size,
-                                                  config.mesh_size);
+                    SampledLPT lpt = sample_lpt_cic(
+                        qx, qy, qz, zf, config.domain_size, config.mesh_size);
 
-                    double p_x = fmod(qx + d.x + config.domain_size.x,
-                                      config.domain_size.x);
-                    double p_y = fmod(qy + d.y + config.domain_size.y,
-                                      config.domain_size.y);
-                    double p_z = fmod(qz + d.z + config.domain_size.z,
-                                      config.domain_size.z);
+                    double p_x =
+                        std::fmod(qx + lpt.pos_disp.x + config.domain_size.x,
+                                  config.domain_size.x);
+                    double p_y =
+                        std::fmod(qy + lpt.pos_disp.y + config.domain_size.y,
+                                  config.domain_size.y);
+                    double p_z =
+                        std::fmod(qz + lpt.pos_disp.z + config.domain_size.z,
+                                  config.domain_size.z);
 
-                    double v_x = state.hubble_param * d.x * zf.f;
-                    double v_y = state.hubble_param * d.y * zf.f;
-                    double v_z = state.hubble_param * d.z * zf.f;
+                    double v_x = state.hubble_param * lpt.vel_disp.x;
+                    double v_y = state.hubble_param * lpt.vel_disp.y;
+                    double v_z = state.hubble_param * lpt.vel_disp.z;
 
                     state.dm.add_particle(p_x, p_y, p_z, v_x, v_y, v_z,
                                           dm_particle_mass);
@@ -311,19 +335,23 @@ void initialize_gas(SimState& state, const Config& config,
                                     std::fmod(glass.pos_z[p] * L_block + shift,
                                               L_block);
 
-                        Vec3 d = sample_zeldovich_cic(qx, qy, qz, zf, cell_size,
-                                                      config.mesh_size);
+                        SampledLPT lpt =
+                            sample_lpt_cic(qx, qy, qz, zf, config.domain_size,
+                                           config.mesh_size);
 
-                        double p_x = std::fmod(qx + d.x + config.domain_size.x,
-                                               config.domain_size.x);
-                        double p_y = std::fmod(qy + d.y + config.domain_size.y,
-                                               config.domain_size.y);
-                        double p_z = std::fmod(qz + d.z + config.domain_size.z,
-                                               config.domain_size.z);
+                        double p_x = std::fmod(
+                            qx + lpt.pos_disp.x + config.domain_size.x,
+                            config.domain_size.x);
+                        double p_y = std::fmod(
+                            qy + lpt.pos_disp.y + config.domain_size.y,
+                            config.domain_size.y);
+                        double p_z = std::fmod(
+                            qz + lpt.pos_disp.z + config.domain_size.z,
+                            config.domain_size.z);
 
-                        double v_x = state.hubble_param * d.x * zf.f;
-                        double v_y = state.hubble_param * d.y * zf.f;
-                        double v_z = state.hubble_param * d.z * zf.f;
+                        double v_x = state.hubble_param * lpt.vel_disp.x;
+                        double v_y = state.hubble_param * lpt.vel_disp.y;
+                        double v_z = state.hubble_param * lpt.vel_disp.z;
 
                         state.gas.add_particle(p_x, p_y, p_z, v_x, v_y, v_z,
                                                gas_particle_mass,
@@ -355,25 +383,26 @@ void initialize_gas(SimState& state, const Config& config,
         for (int i = 0; i < N_part_x; ++i) {
             for (int j = 0; j < N_part_y; ++j) {
                 for (int k = 0; k < N_part_z; ++k) {
-                    // Shift the gas lattice by half a spacing relative to
-                    // DM to avoid perfect overlap
                     double qx = i * spacing;
                     double qy = j * spacing;
                     double qz = k * spacing;
 
-                    Vec3 d = sample_zeldovich_cic(
-                        qx, qy, qz, zf, config.cell_size, config.mesh_size);
+                    SampledLPT lpt = sample_lpt_cic(
+                        qx, qy, qz, zf, config.domain_size, config.mesh_size);
 
-                    double p_x = fmod(qx + d.x + config.domain_size.x,
-                                      config.domain_size.x);
-                    double p_y = fmod(qy + d.y + config.domain_size.y,
-                                      config.domain_size.y);
-                    double p_z = fmod(qz + d.z + config.domain_size.z,
-                                      config.domain_size.z);
+                    double p_x =
+                        std::fmod(qx + lpt.pos_disp.x + config.domain_size.x,
+                                  config.domain_size.x);
+                    double p_y =
+                        std::fmod(qy + lpt.pos_disp.y + config.domain_size.y,
+                                  config.domain_size.y);
+                    double p_z =
+                        std::fmod(qz + lpt.pos_disp.z + config.domain_size.z,
+                                  config.domain_size.z);
 
-                    double v_x = state.hubble_param * d.x * zf.f;
-                    double v_y = state.hubble_param * d.y * zf.f;
-                    double v_z = state.hubble_param * d.z * zf.f;
+                    double v_x = state.hubble_param * lpt.vel_disp.x;
+                    double v_y = state.hubble_param * lpt.vel_disp.y;
+                    double v_z = state.hubble_param * lpt.vel_disp.z;
 
                     state.gas.add_particle(
                         p_x, p_y, p_z, v_x, v_y, v_z, gas_particle_mass,
@@ -1216,39 +1245,44 @@ void initialize_soundwave(SimState& state, const Config& config) {
 }
 }  // namespace
 
-/* Computes the initial Zel'dovich displacement field and velocity growth rate.
- This function generates a Gaussian random field shaped by the LambdaCDM
- power spectrum (using the BBKS transfer function) and normalized to the
- present-day sigma_8 variance. It solves Poisson's equation in Fourier space
- and takes the negative gradient to produce the displacement vectors.
- Returns a ZeldovichField struct containing:
- * The 3D displacement vectors in internal CODE UNITS (scaled to DOMAIN_SIZE).
- They have already been scaled to the initial growth factor (D)
- and are ready to be directly added to the unperturbed particle lattice.
- * The logarithmic growth rate (d ln D / d ln a) evaluated at the
- initial epoch, required by the caller to calculate peculiar velocities.
+/* Computes the initial 2LPT displacement and velocity fields.
+ * Generates a Gaussian random field shaped by the LambdaCDM power spectrum
+ * (using the BBKS transfer function) and normalized to the present-day sigma_8
+ * variance. Solves for the 1LPT potential phi^(1) in Fourier space, evaluates
+ * the de-aliased quadratic Hessian source term on a 3/2 zero-padded grid to
+ * obtain the 2LPT potential phi^(2), applies CIC deconvolution, and takes the
+ * negative gradient to produce real-space position and velocity fields.
+ *
+ * Returns a ZeldovichField struct containing:
+ * - dx, dy, dz: Total 3D comoving displacement vectors (D_1 * psi^(1) + D_2 *
+ * psi^(2)) in internal CODE UNITS, ready to be added to unperturbed Lagrangian
+ * coordinates.
+ * - vel_dx, vel_dy, vel_dz: Total 3D velocity-displacement vectors
+ *   (f_1 * D_1 * psi^(1) + f_2 * D_2 * psi^(2)) in internal CODE UNITS;
+ * multiply by H(a) to obtain comoving peculiar velocities.
+ * - f, f2: First- and second-order logarithmic growth rates evaluated at the
+ *   initial epoch.
  */
 ZeldovichField compute_zeldovich_field(double scale_factor,
                                        const Config& config) {
-    // The master normalization constant
-    double A = compute_normalization_constant(config);
+    const double A = compute_normalization_constant(config);
 
-    int Mx = config.mesh_size.x;
-    int My = config.mesh_size.y;
-    int Mz = config.mesh_size.z;
+    const int Mx = config.mesh_size.x;
+    const int My = config.mesh_size.y;
+    const int Mz = config.mesh_size.z;
 
-    size_t M3_real = static_cast<size_t>(Mx) * My * Mz;
-    size_t M3_complex = static_cast<size_t>(Mx) * My * (Mz / 2 + 1);
+    const size_t M3_real = static_cast<size_t>(Mx) * My * Mz;
+    const size_t Mz_half = static_cast<size_t>(Mz / 2 + 1);
+    const size_t M3_complex = static_cast<size_t>(Mx) * My * Mz_half;
 
-    // Anisotropic volumes
-    double box_vol_h = (config.box_size_mpc.x * config.hubble_h) *
-                       (config.box_size_mpc.y * config.hubble_h) *
-                       (config.box_size_mpc.z * config.hubble_h);
-
-    double amplitude_scaling =
+    const double box_vol_h = (config.box_size_mpc.x * config.hubble_h) *
+                             (config.box_size_mpc.y * config.hubble_h) *
+                             (config.box_size_mpc.z * config.hubble_h);
+    const double amplitude_scaling =
         std::sqrt(static_cast<double>(M3_real) / box_vol_h);
+    const double inv_M3_real = 1.0 / static_cast<double>(M3_real);
 
-    // Create Gaussian random field
+    // Generate deterministic real-space Gaussian white noise on M^3
     std::vector<double> real_space_random_field(M3_real);
     std::default_random_engine generator(config.seed);
     std::normal_distribution<double> distribution(0.0, 1.0);
@@ -1257,181 +1291,361 @@ ZeldovichField compute_zeldovich_field(double scale_factor,
     }
 
     std::vector<std::complex<double>> random_k(M3_complex);
+    {
+        fftw_plan forward_plan = fftw_plan_dft_r2c_3d(
+            Mx, My, Mz, real_space_random_field.data(),
+            reinterpret_cast<fftw_complex*>(random_k.data()), FFTW_ESTIMATE);
+        fftw_execute(forward_plan);
+        fftw_destroy_plan(forward_plan);
+    }
+    real_space_random_field.clear();
+    real_space_random_field.shrink_to_fit();
 
-    // Initialize FFTW
-    fftw_complex* random_k_fftw =
-        reinterpret_cast<fftw_complex*>(random_k.data());
+    // Build normalized, unfiltered 1LPT potential phi^(1)(k) at z = 0
+    //    Convention: nabla^2 phi^(1) = +delta_{1,0}  =>  phi^(1)_k = -delta_k /
+    //    k^2
+    std::vector<std::complex<double>> phi1_k(M3_complex, {0.0, 0.0});
 
-    // Create and execute forward plan
-    fftw_plan forward_plan =
-        fftw_plan_dft_r2c_3d(Mx, My, Mz, real_space_random_field.data(),
-                             random_k_fftw, FFTW_ESTIMATE);
-
-    fftw_execute(forward_plan);
-    fftw_destroy_plan(forward_plan);
-
-    std::vector<std::complex<double>> disp_x_k(M3_complex);
-    std::vector<std::complex<double>> disp_y_k(M3_complex);
-    std::vector<std::complex<double>> disp_z_k(M3_complex);
-
+#pragma omp parallel for collapse(2) schedule(static)
     for (int i = 0; i < Mx; ++i) {
         for (int j = 0; j < My; ++j) {
             for (int k = 0; k < Mz / 2 + 1; ++k) {
-                if (i == 0 && j == 0 && k == 0) {
-                    disp_x_k[0] = {0, 0};
-                    disp_y_k[0] = {0, 0};
-                    disp_z_k[0] = {0, 0};
+                if (i == 0 && j == 0 && k == 0) continue;
+
+                // Zero Nyquist planes to preserve exact Hermitian symmetry
+                if ((Mx % 2 == 0 && i == Mx / 2) ||
+                    (My % 2 == 0 && j == My / 2) ||
+                    (Mz % 2 == 0 && k == Mz / 2)) {
                     continue;
                 }
 
-                size_t idx = static_cast<size_t>(i) * My * (Mz / 2 + 1) +
-                             static_cast<size_t>(j) * (Mz / 2 + 1) +
-                             static_cast<size_t>(k);
+                const size_t idx = (static_cast<size_t>(i) * My + j) * Mz_half +
+                                   static_cast<size_t>(k);
 
-                auto kx_freq = static_cast<double>((i < Mx / 2) ? i : (i - Mx));
-                auto ky_freq = static_cast<double>((j < My / 2) ? j : (j - My));
-                auto kz_freq = static_cast<double>(k);
-                double kx = kx_freq * 2.0 * M_PI / config.box_size_mpc.x;
-                double ky = ky_freq * 2.0 * M_PI / config.box_size_mpc.y;
-                double kz = kz_freq * 2.0 * M_PI / config.box_size_mpc.z;
-                double k_mag = sqrt(kx * kx + ky * ky + kz * kz);
-                double k_h = k_mag / config.hubble_h;
+                const int ikx = (i <= Mx / 2) ? i : (i - Mx);
+                const int iky = (j <= My / 2) ? j : (j - My);
+                const int ikz = k;
 
-                // The BBKS Transfer Function T(k)
-                // Multiply the unnormalized shape by A
-                double true_pk = A * unnormalized_pk(k_h, config);
+                const double kx = ikx * 2.0 * M_PI / config.box_size_mpc.x;
+                const double ky = iky * 2.0 * M_PI / config.box_size_mpc.y;
+                const double kz = ikz * 2.0 * M_PI / config.box_size_mpc.z;
+                const double k_mag = std::sqrt(kx * kx + ky * ky + kz * kz);
+                const double k_h = k_mag / config.hubble_h;
 
-                // The power spectrum P(k) represents the variance of the
-                // density field. To scale our Gaussian white noise (which has a
-                // variance of 1.0), we need the amplitude (standard deviation),
-                // hence the square root. We also apply the grid-to-physical
-                // volume scaling to bridge the discrete/continuous gap
-                double power_spectrum_sqrt = sqrt(true_pk) * amplitude_scaling;
+                const double true_pk = A * unnormalized_pk(k_h, config);
+                const double power_spectrum_sqrt =
+                    std::sqrt(true_pk) * amplitude_scaling;
 
-                std::complex<double> current_k = random_k[idx];
-
-                // Apply the scaling to the Fourier amplitudes
+                const std::complex<double> current_k = random_k[idx];
                 std::complex<double> delta_k;
                 if (config.fixed_ics) {
-                    // Extract the random phase, discard the random magnitude.
-                    // std::abs() on a complex number returns its magnitude
-                    double mag = std::abs(current_k);
-
-                    // Protect against division by zero
-                    std::complex<double> phase_only =
+                    const double mag = std::abs(current_k);
+                    const std::complex<double> phase_only =
                         (mag > 1e-15) ? (current_k / mag)
-                                      : std::complex<double>(0, 0);
-
-                    // Restore the expected baseline FFT magnitude (sqrt of
-                    // total grid cells)
-                    double expected_mag =
+                                      : std::complex<double>(0.0, 0.0);
+                    const double expected_mag =
                         std::sqrt(static_cast<double>(M3_real));
-
-                    // Multiply the phase (magnitude = 1) by the theoretical
-                    // amplitude
                     delta_k = phase_only * expected_mag * power_spectrum_sqrt;
                 } else {
                     delta_k = current_k * power_spectrum_sqrt;
                 }
 
-                // Convert density contrast to Zel'dovich displacement
-                // potential
-                double code_kx = kx_freq * 2.0 * M_PI / config.domain_size.x;
-                double code_ky = ky_freq * 2.0 * M_PI / config.domain_size.y;
-                double code_kz = kz_freq * 2.0 * M_PI / config.domain_size.z;
-                double code_k2 =
+                // Normalize out the FFTW M^3 factor immediately so Fourier
+                // modes represent true resolution-independent amplitudes
+                delta_k *= inv_M3_real;
+
+                const double code_kx = ikx * 2.0 * M_PI / config.domain_size.x;
+                const double code_ky = iky * 2.0 * M_PI / config.domain_size.y;
+                const double code_kz = ikz * 2.0 * M_PI / config.domain_size.z;
+                const double code_k2 =
                     code_kx * code_kx + code_ky * code_ky + code_kz * code_kz;
 
-                // CIC Deconvolution
-                auto sinc = [](double freq, int mesh_size) {
-                    if (freq == 0.0) return 1.0;
-                    double arg = M_PI * freq / mesh_size;
-                    return std::sin(arg) / arg;
-                };
-
-                // The CIC interpolation window in Fourier space is sinc^2 per
-                // dimension
-                double sinc_x = sinc(kx_freq, Mx);
-                double sinc_y = sinc(ky_freq, My);
-                double sinc_z = sinc(kz_freq, Mz);
-                double cic_filter =
-                    (sinc_x * sinc_x) * (sinc_y * sinc_y) * (sinc_z * sinc_z);
-
-                std::complex<double> phi_k = -delta_k / code_k2;
-
-                // Divide the potential by the CIC filter
-                phi_k /= cic_filter;
-
-                // Calculate the Zel'dovich displacement by taking the negative
-                // gradient of the potential (-nabla Phi). In Fourier space,
-                // taking the negative gradient translates to multiplying by -i
-                // * k. std::complex<double>(0, -1) is the exact C++
-                // representation of -i
-                disp_x_k[idx] = std::complex<double>(0, -1) * code_kx * phi_k;
-                disp_y_k[idx] = std::complex<double>(0, -1) * code_ky * phi_k;
-                disp_z_k[idx] = std::complex<double>(0, -1) * code_kz * phi_k;
+                phi1_k[idx] = -delta_k / code_k2;
             }
         }
     }
 
+    random_k.clear();
+    random_k.shrink_to_fit();
+
+    // Compute de-aliased 2LPT potential phi^(2)(k) via Orszag 3/2 padding
+    //    s_2(q) = phi_xx*phi_yy + phi_xx*phi_zz + phi_yy*phi_zz
+    //             - phi_xy^2 - phi_xz^2 - phi_yz^2
+    std::vector<std::complex<double>> phi2_k(M3_complex, {0.0, 0.0});
+    {
+        auto padded_dim = [](int M) {
+            int Mp = (3 * M + 1) / 2;
+            if (Mp % 2 != 0) Mp += 1;
+            return Mp;
+        };
+
+        const int Mpx = padded_dim(Mx);
+        const int Mpy = padded_dim(My);
+        const int Mpz = padded_dim(Mz);
+        const size_t Mpz_half = static_cast<size_t>(Mpz / 2 + 1);
+        const size_t Mp3_real = static_cast<size_t>(Mpx) * Mpy * Mpz;
+        const size_t Mp3_complex = static_cast<size_t>(Mpx) * Mpy * Mpz_half;
+
+        std::vector<std::complex<double>> pad_k(Mp3_complex, {0.0, 0.0});
+        std::vector<double> pad_a(Mp3_real, 0.0);
+        std::vector<double> pad_b(Mp3_real, 0.0);
+        std::vector<double> pad_s2(Mp3_real, 0.0);
+
+        fftw_complex* pad_k_fftw =
+            reinterpret_cast<fftw_complex*>(pad_k.data());
+        fftw_plan plan_c2r_a = fftw_plan_dft_c2r_3d(
+            Mpx, Mpy, Mpz, pad_k_fftw, pad_a.data(), FFTW_ESTIMATE);
+        fftw_plan plan_c2r_b = fftw_plan_dft_c2r_3d(
+            Mpx, Mpy, Mpz, pad_k_fftw, pad_b.data(), FFTW_ESTIMATE);
+        fftw_plan plan_r2c_s2 = fftw_plan_dft_r2c_3d(
+            Mpx, Mpy, Mpz, pad_s2.data(), pad_k_fftw, FFTW_ESTIMATE);
+
+        // Populates pad_k with -k_alpha * k_beta * phi^(1)(k)
+        auto fill_hessian_k = [&](int alpha, int beta) {
+            std::fill(pad_k.begin(), pad_k.end(),
+                      std::complex<double>(0.0, 0.0));
+
+#pragma omp parallel for collapse(2) schedule(static)
+            for (int i = 0; i < Mx; ++i) {
+                for (int j = 0; j < My; ++j) {
+                    for (int k = 0; k < Mz / 2 + 1; ++k) {
+                        if (i == 0 && j == 0 && k == 0) continue;
+                        if ((Mx % 2 == 0 && i == Mx / 2) ||
+                            (My % 2 == 0 && j == My / 2) ||
+                            (Mz % 2 == 0 && k == Mz / 2)) {
+                            continue;
+                        }
+
+                        const int ikx = (i <= Mx / 2) ? i : (i - Mx);
+                        const int iky = (j <= My / 2) ? j : (j - My);
+                        const int ikz = k;
+
+                        const double kv[3] = {
+                            ikx * 2.0 * M_PI / config.domain_size.x,
+                            iky * 2.0 * M_PI / config.domain_size.y,
+                            ikz * 2.0 * M_PI / config.domain_size.z};
+
+                        const size_t idx =
+                            (static_cast<size_t>(i) * My + j) * Mz_half +
+                            static_cast<size_t>(k);
+
+                        const int pad_i = (ikx >= 0) ? ikx : (ikx + Mpx);
+                        const int pad_j = (iky >= 0) ? iky : (iky + Mpy);
+                        const size_t pad_idx =
+                            (static_cast<size_t>(pad_i) * Mpy + pad_j) *
+                                Mpz_half +
+                            static_cast<size_t>(ikz);
+
+                        pad_k[pad_idx] = -kv[alpha] * kv[beta] * phi1_k[idx];
+                    }
+                }
+            }
+        };
+
+        // Diagonal terms: phi_xx * phi_yy + (phi_xx + phi_yy) * phi_zz
+        fill_hessian_k(0, 0);
+        fftw_execute(plan_c2r_a);  // pad_a = phi_xx
+
+        fill_hessian_k(1, 1);
+        fftw_execute(plan_c2r_b);  // pad_b = phi_yy
+
+#pragma omp parallel for schedule(static)
+        for (size_t n = 0; n < Mp3_real; ++n) {
+            pad_s2[n] = pad_a[n] * pad_b[n];
+            pad_a[n] += pad_b[n];  // pad_a = phi_xx + phi_yy
+        }
+
+        fill_hessian_k(2, 2);
+        fftw_execute(plan_c2r_b);  // pad_b = phi_zz
+
+#pragma omp parallel for schedule(static)
+        for (size_t n = 0; n < Mp3_real; ++n) {
+            pad_s2[n] += pad_a[n] * pad_b[n];
+        }
+
+        // Off-diagonal terms: -phi_xy^2 - phi_xz^2 - phi_yz^2
+        const int off_diag[3][2] = {{0, 1}, {0, 2}, {1, 2}};
+        for (const auto& pair : off_diag) {
+            fill_hessian_k(pair[0], pair[1]);
+            fftw_execute(plan_c2r_b);
+
+#pragma omp parallel for schedule(static)
+            for (size_t n = 0; n < Mp3_real; ++n) {
+                pad_s2[n] -= pad_b[n] * pad_b[n];
+            }
+        }
+
+        // Forward transform s_2(q) -> s_2(k) and solve nabla^2 phi^(2) = +s_2
+        fftw_execute(plan_r2c_s2);
+        const double inv_Mp3_real = 1.0 / static_cast<double>(Mp3_real);
+
+#pragma omp parallel for collapse(2) schedule(static)
+        for (int i = 0; i < Mx; ++i) {
+            for (int j = 0; j < My; ++j) {
+                for (int k = 0; k < Mz / 2 + 1; ++k) {
+                    if (i == 0 && j == 0 && k == 0) continue;
+                    if ((Mx % 2 == 0 && i == Mx / 2) ||
+                        (My % 2 == 0 && j == My / 2) ||
+                        (Mz % 2 == 0 && k == Mz / 2)) {
+                        continue;
+                    }
+
+                    const int ikx = (i <= Mx / 2) ? i : (i - Mx);
+                    const int iky = (j <= My / 2) ? j : (j - My);
+                    const int ikz = k;
+
+                    const double code_kx =
+                        ikx * 2.0 * M_PI / config.domain_size.x;
+                    const double code_ky =
+                        iky * 2.0 * M_PI / config.domain_size.y;
+                    const double code_kz =
+                        ikz * 2.0 * M_PI / config.domain_size.z;
+                    const double code_k2 = code_kx * code_kx +
+                                           code_ky * code_ky +
+                                           code_kz * code_kz;
+
+                    const int pad_i = (ikx >= 0) ? ikx : (ikx + Mpx);
+                    const int pad_j = (iky >= 0) ? iky : (iky + Mpy);
+                    const size_t pad_idx =
+                        (static_cast<size_t>(pad_i) * Mpy + pad_j) * Mpz_half +
+                        static_cast<size_t>(ikz);
+
+                    const size_t idx =
+                        (static_cast<size_t>(i) * My + j) * Mz_half +
+                        static_cast<size_t>(k);
+
+                    const std::complex<double> s2_k =
+                        pad_k[pad_idx] * inv_Mp3_real;
+                    phi2_k[idx] = -s2_k / code_k2;
+                }
+            }
+        }
+
+        fftw_destroy_plan(plan_c2r_a);
+        fftw_destroy_plan(plan_c2r_b);
+        fftw_destroy_plan(plan_r2c_s2);
+    }
+
+    // Growth factors D_1(a), D_2(a) & logarithmic growth rates f_1(a), f_2(a)
+    //    (Carroll, Press & Turner 1992; Bouchet et al. 1995)
+    auto cpt_g = [](double Om_epoch, double Ol_epoch) {
+        return (2.5 * Om_epoch) /
+               (std::pow(Om_epoch, 4.0 / 7.0) - Ol_epoch +
+                (1.0 + 0.5 * Om_epoch) * (1.0 + Ol_epoch / 70.0));
+    };
+
+    const double Om0 = config.omega_m;
+    const double Ol0 = config.omega_lambda;
+    const double Ok0 = 1.0 - Om0 - Ol0;
+
+    const double E2_a = Om0 / (scale_factor * scale_factor * scale_factor) +
+                        Ok0 / (scale_factor * scale_factor) + Ol0;
+    const double Om_a =
+        (E2_a > 0.0)
+            ? (Om0 / (scale_factor * scale_factor * scale_factor)) / E2_a
+            : 1.0;
+    const double Ol_a = (E2_a > 0.0) ? (Ol0 / E2_a) : 0.0;
+
+    const double g_0 = cpt_g(Om0, Ol0);
+    const double g_a = cpt_g(Om_a, Ol_a);
+
+    const double D1 = scale_factor * (g_a / g_0);
+    const double D2 = (3.0 / 7.0) * (D1 * D1) * std::pow(Om_a, -1.0 / 143.0);
+    const double f1 = std::pow(Om_a, 0.55);
+    const double f2 = 2.0 * std::pow(Om_a, 6.0 / 11.0);
+
+    // Combine 1LPT + 2LPT potentials, apply CIC deconvolution once, and
+    //    differentiate in k-space for positions and velocities
+    std::vector<std::complex<double>> disp_x_k(M3_complex, {0.0, 0.0});
+    std::vector<std::complex<double>> disp_y_k(M3_complex, {0.0, 0.0});
+    std::vector<std::complex<double>> disp_z_k(M3_complex, {0.0, 0.0});
+    std::vector<std::complex<double>> vel_x_k(M3_complex, {0.0, 0.0});
+    std::vector<std::complex<double>> vel_y_k(M3_complex, {0.0, 0.0});
+    std::vector<std::complex<double>> vel_z_k(M3_complex, {0.0, 0.0});
+
+    auto sinc = [](int freq, int mesh_size) {
+        if (freq == 0) return 1.0;
+        const double arg = M_PI * static_cast<double>(freq) / mesh_size;
+        return std::sin(arg) / arg;
+    };
+
+#pragma omp parallel for collapse(2) schedule(static)
+    for (int i = 0; i < Mx; ++i) {
+        for (int j = 0; j < My; ++j) {
+            for (int k = 0; k < Mz / 2 + 1; ++k) {
+                if (i == 0 && j == 0 && k == 0) continue;
+                if ((Mx % 2 == 0 && i == Mx / 2) ||
+                    (My % 2 == 0 && j == My / 2) ||
+                    (Mz % 2 == 0 && k == Mz / 2)) {
+                    continue;
+                }
+
+                const size_t idx = (static_cast<size_t>(i) * My + j) * Mz_half +
+                                   static_cast<size_t>(k);
+
+                const int ikx = (i <= Mx / 2) ? i : (i - Mx);
+                const int iky = (j <= My / 2) ? j : (j - My);
+                const int ikz = k;
+
+                const double sinc_x = sinc(ikx, Mx);
+                const double sinc_y = sinc(iky, My);
+                const double sinc_z = sinc(ikz, Mz);
+                const double inv_cic =
+                    1.0 /
+                    ((sinc_x * sinc_x) * (sinc_y * sinc_y) * (sinc_z * sinc_z));
+
+                const std::complex<double> phi_disp =
+                    (D1 * phi1_k[idx] + D2 * phi2_k[idx]) * inv_cic;
+                const std::complex<double> phi_vel =
+                    (f1 * D1 * phi1_k[idx] + f2 * D2 * phi2_k[idx]) * inv_cic;
+
+                const double code_kx = ikx * 2.0 * M_PI / config.domain_size.x;
+                const double code_ky = iky * 2.0 * M_PI / config.domain_size.y;
+                const double code_kz = ikz * 2.0 * M_PI / config.domain_size.z;
+                const std::complex<double> minus_i(0.0, -1.0);
+
+                disp_x_k[idx] = minus_i * code_kx * phi_disp;
+                disp_y_k[idx] = minus_i * code_ky * phi_disp;
+                disp_z_k[idx] = minus_i * code_kz * phi_disp;
+
+                vel_x_k[idx] = minus_i * code_kx * phi_vel;
+                vel_y_k[idx] = minus_i * code_ky * phi_vel;
+                vel_z_k[idx] = minus_i * code_kz * phi_vel;
+            }
+        }
+    }
+
+    phi1_k.clear();
+    phi1_k.shrink_to_fit();
+    phi2_k.clear();
+    phi2_k.shrink_to_fit();
+
+    // Inverse FFT to real space (modes are already normalized by 1/M^3)
     ZeldovichField field;
+    field.f = f1;
+    field.f2 = f2;
     field.dx.resize(M3_real);
     field.dy.resize(M3_real);
     field.dz.resize(M3_real);
+    field.vel_dx.resize(M3_real);
+    field.vel_dy.resize(M3_real);
+    field.vel_dz.resize(M3_real);
 
-    fftw_complex* disp_x_k_fftw =
-        reinterpret_cast<fftw_complex*>(disp_x_k.data());
-    fftw_complex* disp_y_k_fftw =
-        reinterpret_cast<fftw_complex*>(disp_y_k.data());
-    fftw_complex* disp_z_k_fftw =
-        reinterpret_cast<fftw_complex*>(disp_z_k.data());
+    auto run_c2r = [&](std::vector<std::complex<double>>& in_k,
+                       std::vector<double>& out_r) {
+        fftw_plan plan = fftw_plan_dft_c2r_3d(
+            Mx, My, Mz, reinterpret_cast<fftw_complex*>(in_k.data()),
+            out_r.data(), FFTW_ESTIMATE);
+        fftw_execute(plan);
+        fftw_destroy_plan(plan);
+    };
 
-    fftw_plan backward_plan_x = fftw_plan_dft_c2r_3d(
-        Mx, My, Mz, disp_x_k_fftw, field.dx.data(), FFTW_ESTIMATE);
-    fftw_plan backward_plan_y = fftw_plan_dft_c2r_3d(
-        Mx, My, Mz, disp_y_k_fftw, field.dy.data(), FFTW_ESTIMATE);
-    fftw_plan backward_plan_z = fftw_plan_dft_c2r_3d(
-        Mx, My, Mz, disp_z_k_fftw, field.dz.data(), FFTW_ESTIMATE);
-
-    fftw_execute(backward_plan_x);
-    fftw_execute(backward_plan_y);
-    fftw_execute(backward_plan_z);
-
-    fftw_destroy_plan(backward_plan_x);
-    fftw_destroy_plan(backward_plan_y);
-    fftw_destroy_plan(backward_plan_z);
-
-    // Calculate the exact linear growth suppression factor g(a) = D(a)/a at z=0
-    // (a=1) Using the Carroll, Press, and Turner (1992) fitting formula
-    double Om = config.omega_m;
-    double Ol = config.omega_lambda;
-    double g_1 = (2.5 * Om) / (pow(Om, 4.0 / 7.0) - Ol +
-                               (1.0 + Om / 2.0) * (1.0 + Ol / 70.0));
-
-    // Rewind the z=0 density field back to the starting epoch.
-    // Because structure growth stalls at late times due to Dark Energy, in a
-    // LambdaCDM D(1) is only ~0.77, not 1.0. We must divide by g_1 to recover
-    // the true early-universe amplitude
-    double true_growth_factor = scale_factor / g_1;
-
-    // Calculate final normalizer (incorporating the 1/M^3 FFT correction)
-    double norm_ic = true_growth_factor / static_cast<double>(M3_real);
-
-    // Finalize the real-space displacement vectors. This loop does two things:
-    // * Divides by M^3 to correct the unnormalized output of the inverse FFT.
-    // * Multiplies by the initial growth factor (a) to wind the present-day
-    //   displacements back to the starting epoch
-    for (size_t i = 0; i < M3_real; ++i) {
-        field.dx[i] *= norm_ic;
-        field.dy[i] *= norm_ic;
-        field.dz[i] *= norm_ic;
-    }
-
-    // Calculate the growth rate 'f' (d ln D / d ln a)
-    double a3 = pow(scale_factor, 3.0);
-    // Omega_m(a) = the matter density at the current scale factor
-    double Om_a = config.omega_m / (config.omega_m + config.omega_lambda * a3);
-    field.f = pow(Om_a, 0.55);  // The Peebles approximation
+    run_c2r(disp_x_k, field.dx);
+    run_c2r(disp_y_k, field.dy);
+    run_c2r(disp_z_k, field.dz);
+    run_c2r(vel_x_k, field.vel_dx);
+    run_c2r(vel_y_k, field.vel_dy);
+    run_c2r(vel_z_k, field.vel_dz);
 
     return field;
 }

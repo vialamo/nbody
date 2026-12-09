@@ -9,7 +9,11 @@ struct ZeldovichField {
     std::vector<double> dx;
     std::vector<double> dy;
     std::vector<double> dz;
+    std::vector<double> vel_dx;
+    std::vector<double> vel_dy;
+    std::vector<double> vel_dz;
     double f;
+    double f2 = 0.0;
 };
 
 ZeldovichField compute_zeldovich_field(double scale_factor,

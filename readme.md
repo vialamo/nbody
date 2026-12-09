@@ -8,7 +8,7 @@ This repository contains a TreePM/MFM cosmological C++ code, along with document
     * **TreePM Gravity:** Fourier-split solver combining an FFT-based Particle-Mesh (PM) for long-range forces with a Barnes–Hut Linear Bounding Volume Hierarchy (LBVH) tree for short-range interactions.
 * **Cosmology:**
     * **Integration:** Supports generalized flat $\Lambda\text{CDM}$ cosmologies (including Einstein-de Sitter) using a Kick-Drift-Kick (KDK) scheme.
-    * **Initial Conditions:** Includes native generation of initial conditions for cosmological simulations (via the Zel'dovich Approximation and the BBKS transfer function) and a set of typical tests.
+    * **Initial Conditions:** Includes native generation of initial conditions for cosmological simulations (via Second-Order Lagrangian Perturbation Theory (2LPT) and the BBKS transfer function) and a set of typical tests.
 * **Hydrodynamics:**
     * **MFM Solver:** Implements a Lagrangian **Meshless Finite Mass (MFM)** particle-based solver.
     * **HLLC and exact Riemann Solvers:** Implements both the Harten-Lax-van Leer-Contact (HLLC) approximate solver and an exact Riemann solver to compute fluxes.

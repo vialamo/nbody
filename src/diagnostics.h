@@ -37,6 +37,7 @@ class Diagnostics {
     double scale_factor = 1.0;
     double softening_length = 0.0;
     double dt_cfl = 0.0, dt_gravity = 0.0, dt_cool = 0.0, dt_final = 0.0;
+    uint64_t ti_dt_level;
 
     double initial_mass = 0.0;
     double total_mass_gas = 0.0;

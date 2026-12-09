@@ -211,6 +211,8 @@ void Diagnostics::update_physics(const SimState& state, const TimestepInfo& ts,
     this->dt_cool = ts.dt_cool;
     this->dt_final = ts.dt_macro;
     this->softening_length = state.gravity.softening_length;
+    this->ti_dt_level =
+        TimeConstants::MAX_TIMESTEP_BIN_DEPTH - log2(ts.ti_macro);
 
     compute_collisionless_metrics(state.dm.const_view(), dm_metrics);
     compute_collisionless_metrics(state.stars.const_view(), star_metrics);

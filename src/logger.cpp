@@ -171,7 +171,7 @@ void Logger::log(const Diagnostics& diag, const Config& conf) {
     std::cout << "    - Timestep (Macro): "
               << format_double(diag.dt_final, 1, true);
     if (conf.individual_particle_timesteps) {
-        std::cout << " | Particles/step: "
+        std::cout << "(" << diag.ti_dt_level << ") | Particles/step: "
                   << format_double(diag.percent_particles_updated, 1)
                   << "% | Wake: "
                   << format_double(diag.forced_wakeup_percent, 1, false)
