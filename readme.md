@@ -17,6 +17,7 @@ This repository contains a TreePM/MFM cosmological C++ code, along with document
 * **Star Formation & Feedback:**
     * **Stochastic Star Formation:** Converts cold, dense gas into collisionless star particles using a threshold-based stochastic Schmidt-law model on top of a polytropic effective equation of state (eEOS).
     * **Supernova Feedback:** Implements stochastic thermal Type II supernova (SNII) feedback to heat the surrounding ISM and prevent numerical overcooling.
+    * **Stellar Mass Return & Enrichment:** Continuously recycles mass and metals from aging star particles back into neighboring gas using a Chabrier-IMF SSP mass-loss model.
 * **High-Performance Computing (HPC):**
     * **OpenMP Multithreading and SIMD Vectorization:** The code is parallelized across available CPU cores and leverages AVX vectorization.
     * **GPU Offloading:** Gravity can be offloaded to GPUs and executed in parallel with the CPU's hydro computations.
@@ -213,11 +214,11 @@ Configures the fluid dynamics solver for the baryonic gas.
 * **`entropy_switch_akin`**: Threshold to activate the entropy switch. If the internal energy falls below this fraction of the maximum relative kinetic energy of interacting neighbors the fallback is triggered to enforce purely adiabatic evolution.
 * **`entropy_switch_agrav`**: Threshold to activate the entropy switch. If the internal energy falls below this fraction of the local gravitational energy variation across the smoothing length, the fallback is triggered to enforce purely adiabatic evolution.
 * **`use_effective_eos`**: Boolean. If `true`, enforces a polytropic effective equation of state (eEOS) pressure floor in dense, star-forming gas to prevent artificial numerical fragmentation below the resolution scale.
-* **`eos_gamma`**: Float. Effective polytropic index ($\gamma_{\text{eff}}$) of the pressure floor ($P_{\text{eos}} \propto \rho^{\gamma_{\text{eff}}}$). A value of `4/3` (default) maintains a constant Jeans mass independent of density.
-* **`eos_temp_k`**: Float. Normalization temperature ($T_{\text{eos}}$, in Kelvin) of the effective equation of state at the threshold density. *(Default: `10000.0`)*
-* **`eos_mu`**: Float. Mean molecular weight ($\mu$) assumed for neutral primordial gas when converting $T_{\text{eos}}$ into comoving code pressure. *(Default: `1.2285`)*
-* **`eos_density_threshold_cgs`**: Float. Minimum physical hydrogen number density ($n_{\text{H},*}$, in $\text{cm}^{-3}$) above which the effective equation of state pressure floor is applied. Typically matches `sf_density_threshold_cgs`. *(Default: `0.1`)*
-* **`eos_overdensity_threshold`**: Float. Minimum cosmological gas overdensity ($\rho / \bar{\rho}_{\text{gas}}$) required to activate the effective equation of state, preventing it from affecting the high-redshift IGM. Typically matches `sf_overdensity_threshold`. *(Default: `55.0`)*
+* **`eos_gamma`**: Effective polytropic index ($\gamma_{\text{eff}}$) of the pressure floor ($P_{\text{eos}} \propto \rho^{\gamma_{\text{eff}}}$). A value of `4/3` (default) maintains a constant Jeans mass independent of density.
+* **`eos_temp_k`**: Normalization temperature ($T_{\text{eos}}$, in Kelvin) of the effective equation of state at the threshold density. *(Default: `10000.0`)*
+* **`eos_mu`**: Mean molecular weight ($\mu$) assumed for neutral primordial gas when converting $T_{\text{eos}}$ into comoving code pressure. *(Default: `1.2285`)*
+* **`eos_density_threshold_cgs`**: Minimum physical hydrogen number density ($n_{\text{H},*}$, in $\text{cm}^{-3}$) above which the effective equation of state pressure floor is applied. Typically matches `sf_density_threshold_cgs`. *(Default: `0.1`)*
+* **`eos_overdensity_threshold`**: Minimum cosmological gas overdensity ($\rho / \bar{\rho}_{\text{gas}}$) required to activate the effective equation of state, preventing it from affecting the high-redshift IGM. Typically matches `sf_overdensity_threshold`. *(Default: `55.0`)*
 
 ### `[cooling]`
 
@@ -227,18 +228,25 @@ Configures the fluid dynamics solver for the baryonic gas.
 ### `[stars]`
 
 * **`enable_star_formation`**: Boolean. If `true`, activates the stochastic star formation subgrid model.
-* **`sf_density_threshold_cgs`**: Float. Minimum physical hydrogen number density ($n_{\text{H}}$, in $\text{cm}^{-3}$) required for a gas particle to be eligible for star formation. *(Default: `0.1`)*
-* **`sf_overdensity_threshold`**: Float. Minimum cosmological gas overdensity ($\rho / \bar{\rho}_{\text{gas}}$) required to form stars, preventing spurious star formation in the high-redshift IGM. *(Default: `55.0`)*
-* **`sf_max_temp_k`**: Float. Maximum gas temperature (in Kelvin) allowed for star formation. *(Default: `1.5e4`)*
-* **`sf_efficiency`**: Float. Star formation efficiency per local dynamical time ($c_*$). *(Default: `0.05`)*
+* **`sf_density_threshold_cgs`**: Minimum physical hydrogen number density ($n_{\text{H}}$, in $\text{cm}^{-3}$) required for a gas particle to be eligible for star formation. *(Default: `0.1`)*
+* **`sf_overdensity_threshold`**: Minimum cosmological gas overdensity ($\rho / \bar{\rho}_{\text{gas}}$) required to form stars, preventing spurious star formation in the high-redshift IGM. *(Default: `55.0`)*
+* **`sf_max_temp_k`**: Maximum gas temperature (in Kelvin) allowed for star formation. *(Default: `1.5e4`)*
+* **`sf_efficiency`**: Star formation efficiency per local dynamical time ($c_*$). *(Default: `0.05`)*
 * **`sf_require_converging_flow`**: Boolean. If `true`, requires the local gas flow to be physically converging ($\nabla \cdot \mathbf{v} < 0$) before forming stars.
 * **`enable_sn_feedback`**: Boolean. If `true`, activates stochastic thermal Type II supernova feedback and metal enrichment.
-* **`sn_delay_myr`**: Float. Stellar age (in Myr) at which a star particle undergoes its Type II supernova explosion and metal release. *(Default: `30.0`)*
-* **`sn_delta_t_k`**: Float. Target temperature jump ($\Delta T$, in Kelvin) injected into stochastically heated gas neighbors to prevent numerical overcooling. *(Default: `3.16227766e7`, i.e., $10^{7.5}\,\text{K}$)*
-* **`sn_f_th`**: Float. Thermal coupling efficiency ($f_{\text{th}}$) controlling the fraction of available supernova energy injected into the ISM. *(Default: `1.0`)*
-* **`sn_energy_per_msun_erg`**: Float. Total Type II supernova energy available per solar mass of stars formed (in $\text{erg}\,M_\odot^{-1}$), calibrated for a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\,\text{erg}$ per SN). *(Default: `1.736e49`)*
-* **`sn_mu_ionized`**: Float. Mean molecular weight ($\mu$) assumed for hot, fully ionized gas when converting $\Delta T$ to specific internal energy. *(Default: `0.6`)*
-* **`sn_metal_yield`**: Float. Effective net Type II supernova metal yield ($y_{\text{SNII}}$) per unit stellar mass formed (Chabrier IMF), distributed smoothly across the sampled gas neighbors. Set to `0.0` to disable metal enrichment. *(Default: `0.025`)*
+* **`sn_delay_myr`**: Stellar age (in Myr) at which a star particle undergoes its Type II supernova explosion and metal release. *(Default: `30.0`)*
+* **`sn_delta_t_k`**: Target temperature jump ($\Delta T$, in Kelvin) injected into stochastically heated gas neighbors to prevent numerical overcooling. *(Default: `3.16227766e7`, i.e., $10^{7.5}\,\text{K}$)*
+* **`sn_f_th`**: Thermal coupling efficiency ($f_{\text{th}}$) controlling the fraction of available supernova energy injected into the ISM. *(Default: `1.0`)*
+* **`sn_energy_per_msun_erg`**: Total Type II supernova energy available per solar mass of stars formed (in $\text{erg}\,M_\odot^{-1}$), calibrated for a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\,\text{erg}$ per SN). *(Default: `1.736e49`)*
+* **`sn_mu_ionized`**: Mean molecular weight ($\mu$) assumed for hot, fully ionized gas when converting $\Delta T$ to specific internal energy. *(Default: `0.6`)*
+* **`sn_metal_yield`**: Effective net Type II supernova metal yield ($y_{\text{SNII}}$) per unit stellar mass formed (Chabrier IMF), distributed smoothly across the sampled gas neighbors. Set to `0.0` to disable metal enrichment. *(Default: `0.025`)*
+* **`enable_stellar_mass_return`**: Toggles continuous Simple Stellar Population (SSP) mass and metal recycling from star particles back into neighboring gas particles over cosmic time.
+* **`stellar_mass_return_f0`**: Dimensionless logarithmic scale factor $f_0$ in the Leitner & Kravtsov (2011) cumulative mass-loss fit $f_{\mathrm{loss}}(\tau) = f_0 \ln[(\tau - t_0)/\lambda + 1]$ for a Chabrier IMF (default: `0.046`).
+* **`stellar_mass_return_lambda_myr`**: Characteristic timescale $\lambda$ (in Myr) controlling the initial steepness of the SSP cumulative mass-loss curve (default: `0.276`).
+* **`stellar_mass_return_t0_myr`**: Stellar population age $t_0$ (in Myr) at which the most massive stars leave the main sequence and continuous mass return begins (default: `3.0`).
+* **`stellar_mass_return_max_frac`**: Upper bound on the cumulative fraction of a star particle's initial mass that can be returned to the gas over its lifetime, valid in $[0.0, 1.0)$ (default: `0.50`).
+* **`stellar_mass_return_min_step_frac`**: Minimum accumulated mass-loss fraction (relative to `initial_mass`) required to trigger a neighbor search and deposition event on non-SN steps, avoiding redundant LBVH queries on tiny sub-steps (default: `0.005`).
+* **`agb_metal_yield`**: Effective metal mass yield per unit mass returned during the post-SN II phase (AGB winds and Type Ia supernovae), applied to the non-metal stellar mass fraction alongside recycled envelope metals (default: `0.01`).
 
 ### `[time]`
 

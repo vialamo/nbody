@@ -6,18 +6,18 @@ struct Config;
 class GasParticleSystem;
 class StarParticleSystem;
 
-// Dalla Vecchia & Schaye (2012)
-// Simulating galactic outflows with thermal supernova feedback
+// Continuous SSP Mass Return (Leitner & Kravtsov 2011) &
+// Stochastic Thermal SNII Feedback (Dalla Vecchia & Schaye 2012)
 // MNRAS 426, 140 (arXiv:1203.5667)
 class StellarFeedback {
    public:
     explicit StellarFeedback(const Config& config);
 
-    // Checks for stars reaching sn_delay_myr, explodes them once, and
-    // stochastically heats neighboring gas particles by sn_delta_t_k.
-    // Returns the number of gas particles heated in this step
-    size_t apply_sn_feedback(StarParticleSystem& stars, GasParticleSystem& gas,
-                             const Config& config, double t, double a);
+    // Evaluates continuous stellar mass/metal return and prompt SNII thermal
+    // feedback in a single shared LBVH neighbor pass.
+    // Returns the number of gas particles thermally heated by SNII in this step
+    size_t apply_feedback(StarParticleSystem& stars, GasParticleSystem& gas,
+                          const Config& config, double t, double a);
 
    private:
     std::mt19937_64 rng;

@@ -143,6 +143,15 @@ struct Config {
     double sn_mu_ionized = 0.6;     // Mean molecular weight for hot ionized gas
     double sn_metal_yield = 0.025;  // Effective SNII metal yield (Chabrier IMF)
 
+    // Continuous Stellar Mass Return (Leitner & Kravtsov 2011, Chabrier IMF)
+    bool enable_stellar_mass_return = false;
+    double stellar_mass_return_f0 = 0.046;
+    double stellar_mass_return_lambda_myr = 0.276;
+    double stellar_mass_return_t0_myr = 3.0;
+    double stellar_mass_return_max_frac = 0.50;
+    double stellar_mass_return_min_step_frac = 0.005;
+    double agb_metal_yield = 0.01;
+
     // Time
     double max_dt_dynamical_factor = 1e-3;
     double hydro_courant_factor = 0.3;

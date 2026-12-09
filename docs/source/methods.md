@@ -3,7 +3,7 @@
 
 ## Overview
 
-This document describes a cosmological hydrodynamics code written in C++17, using OpenMP for CPU multithreading and GPU target offloading. It combines a hybrid TreePM gravity solver with a Meshless Finite Mass (MFM) hydrodynamics scheme. The code supports flat $\Lambda$CDM and Einstein-de Sitter cosmologies, hierarchical individual particle timesteps, tabulated radiative cooling, and subgrid models for dense gas, star formation, and Type II supernova feedback. This document outlines the software architecture, numerical methods, configuration, and tests.
+This document describes a cosmological hydrodynamics code written in C++17, using OpenMP for CPU multithreading and GPU target offloading. It combines a hybrid TreePM gravity solver with a Meshless Finite Mass (MFM) hydrodynamics scheme. The code supports flat $\Lambda$CDM and Einstein-de Sitter cosmologies, hierarchical individual particle timesteps, tabulated radiative cooling, and subgrid models for dense gas and star formation and feedback. This document outlines the software architecture, numerical methods, configuration, and tests.
 
 
 
@@ -11,7 +11,7 @@ This document describes a cosmological hydrodynamics code written in C++17, usin
 
 The code has been developed as a testbed for evaluating alternative algorithms on heterogeneous hardware. We use a TreePM gravity split using a Barnes–Hut LBVH tree—a flat, cache-coherent tree structure (Lauterbach et al. 2009; Karras 2012)—combined with the MFM hydrodynamics scheme of Hopkins (2015). The code supports GPU execution of the LBVH construction and short-range TreePM gravity kernel via OpenMP, enabling portability across vendor GPU backends, as well as concurrent CPU hydrodynamics and GPU gravity execution.
 
-This document is organized as follows. Section 2 describes the overall code architecture. Section 3 covers the cosmological framework and unit system. Section 4 describes initial conditions generation. Sections 5 and 6 detail the gravity and LBVH tree solvers. Section 7 covers MFM hydrodynamics. Section 8 addresses thermodynamics, the dual-energy formalism, and the effective equation of state. Section 9 covers radiative cooling. Section 10 describes star formation, supernova feedback, and metal enrichment. Section 11 describes the time integration scheme. Section 12 presents code validation tests. Section 13 discusses performance. Section 14 covers data output.
+This document is organized as follows. Section 2 describes the overall code architecture. Section 3 covers the cosmological framework and unit system. Section 4 describes initial conditions generation. Sections 5 and 6 detail the gravity and LBVH tree solvers. Section 7 covers MFM hydrodynamics. Section 8 addresses thermodynamics, the dual-energy formalism, and the effective equation of state. Section 9 covers radiative cooling. Section 10 describes star formation, feedback, and metal enrichment. Section 11 describes the time integration scheme. Section 12 presents code validation tests. Section 13 discusses performance. Section 14 covers data output.
 
 
 
@@ -52,7 +52,7 @@ while (a < a_end) {
     metal diffusion) & short-range TreePM gravity (overlapped on GPU)
     9. Kick 2          (half-step gravity + hydro/diffusion impulses + DEF/entropy switch)
     10. Apply radiative cooling
-    11. Evaluate stochastic star formation & SNII feedback / metal enrichment
+    11. Evaluate stochastic star formation & feedback / metal enrichment
     12. Assign new particle timesteps
     13. Output snapshots / diagnostics
 }
@@ -472,19 +472,35 @@ When a star particle reaches age $t_\mathrm{SN} = 30\;\mathrm{Myr}$, its total a
 
 $$E_\mathrm{SN} = f_\mathrm{th}\,\epsilon_\mathrm{SN}\, m_{*,0},$$
 
-where $f_\mathrm{th}$ is the thermal coupling efficiency (default $1.0$), $m_{*,0}$ is the star's initial mass, and $\epsilon_\mathrm{SN} = 1.736 \times 10^{49}\;\mathrm{erg}\,M_\odot^{-1}$ corresponds to a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\;\mathrm{erg}$ per SN). The code locates the $N_\mathrm{ngb}$ nearest gas particles with total mass $M_\mathrm{ngb} = \sum_j m_j$ and computes the heating probability
+where $f_\mathrm{th}$ is the thermal coupling efficiency (default $1.0$), $m_{*,0}$ is the star's initial mass, and $\epsilon_\mathrm{SN} = 1.736 \times 10^{49}\;\mathrm{erg}\,M_\odot^{-1}$ corresponds to a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\;\mathrm{erg}$ per SN). The code locates the $N_\mathrm{ngb}$ nearest gas particles with total mass $M_\mathrm{ngb} = \sum_j m_j$ (evaluated after any simultaneous stellar mass return at $t_\mathrm{SN}$) and computes the heating probability
 
 $$p_\mathrm{heat} = \frac{E_\mathrm{SN}}{\Delta u_\mathrm{heat}\, M_\mathrm{ngb}},$$
 
-where $\Delta u_\mathrm{heat}$ is the specific internal energy jump corresponding to $\Delta T$ assuming fully ionized gas ($\mu = 0.6$). Each neighbor is stochastically heated by $\Delta u_\mathrm{heat}$ with probability $p_\mathrm{heat}$, ensuring that the expectation value of the injected energy equals $E_\mathrm{SN}$.
+where $\Delta u_\mathrm{heat}$ is the specific internal energy jump corresponding to $\Delta T$ assuming fully ionized gas ($\mu = 0.6$). Each neighbor is stochastically heated by $\Delta u_\mathrm{heat}$ with probability $p_\mathrm{heat}$ (if $p_\mathrm{heat} > 1$, all neighbors are heated with a scaled jump $p_\mathrm{heat}\,\Delta u_\mathrm{heat}$), ensuring that the expectation value of the injected energy equals $E_\mathrm{SN}$.
 
-### 10.3 Metal Enrichment
+### 10.3 Stellar Mass Return and Metal Enrichment
 
-At the same SNII explosion epoch ($t_\mathrm{SN} = 30\;\mathrm{Myr}$), each star particle releases a newly synthesized metal mass $\Delta M_Z = y_\mathrm{SNII}\, m_{*,0}$, where $y_\mathrm{SNII} = 0.025$ is the effective net SNII metal yield for a Chabrier IMF. Because star and gas particle masses are held fixed (no stellar mass return), $\Delta M_Z$ is distributed smoothly across all $N_\mathrm{ngb}$ sampled gas neighbors in proportion to their mass, giving each neighbor a uniform metallicity increment
+Aging star particles continuously recycle mass and metals back into the surrounding ISM using the Leitner & Kravtsov (2011) analytical cumulative mass-loss fit for a Chabrier IMF. For a star particle of age $\tau > t_0$, the cumulative fraction of initial mass returned is
 
-$$\Delta Z = \frac{y_\mathrm{SNII}\, m_{*,0}}{\sum_j m_j},$$
+$$f_\mathrm{loss}(\tau) = \min\!\left[f_\mathrm{max},\; f_0 \ln\!\left(\frac{\tau - t_0}{\lambda} + 1\right)\right],$$
 
-which strictly conserves total metal mass ($\sum_j m_j \Delta Z = \Delta M_Z$). Newly enriched gas immediately couples to the tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
+with default parameters $f_0 = 0.046$, $\lambda = 0.276\;\mathrm{Myr}$, main-sequence turnoff onset $t_0 = 3.0\;\mathrm{Myr}$, and cap $f_\mathrm{max} = 0.50$. Given the target remaining mass $m_\mathrm{target} = m_{*,0}[1 - f_\mathrm{loss}(\tau)]$, the available ejecta $\Delta M_\mathrm{ej} = m_* - m_\mathrm{target}$ is deposited whenever either the SNII burst fires or an active star accumulates at least $0.5\%$ of $m_{*,0}$ in pending mass loss.
+
+**Conserved kernel-weighted deposition.** Each gas particle $j$ of the $N_\mathrm{ngb}$ nearest neighbors is assigned a normalized cubic-spline weight $w_j = W(r_j, h_\mathrm{kern}) / \sum_k W(r_k, h_\mathrm{kern})$ with support radius $h_\mathrm{kern} = 1.05\,\max_k r_k$, receiving mass $\Delta m_j = w_j \Delta M_\mathrm{ej}$. Mixing ejecta at stellar velocity $\mathbf{v}_*$ into gas particle $j$ updates mass, velocity, and specific internal energy via
+
+$$m_j' = m_j + \Delta m_j, \qquad \mathbf{v}_j' = \frac{m_j \mathbf{v}_j + \Delta m_j \mathbf{v}_*}{m_j'}, \qquad u_j' = \frac{m_j u_j + \frac{1}{2}\dfrac{m_j \Delta m_j}{m_j'}|\mathbf{v}_* - \mathbf{v}_j|^2}{m_j'},$$
+
+where the relative kinetic energy lost in the inelastic velocity mixing thermalizes directly into $u_j'$. This conserves total mass, linear momentum, and total energy across the star–gas system. Density is scaled proportionally ($\rho_j' = \rho_j\, m_j'/m_j$) so the MFM effective volume $V_j = m_j/\rho_j$ remains invariant until the next density pass.
+
+**Metal enrichment.** Each mass-return or SNII event ejects a total metal mass
+
+$$\Delta M_{Z,\mathrm{tot}} = Z_*\,\Delta M_\mathrm{ej} + \Delta M_{Z,\mathrm{new}},$$
+
+combining recycled metals already locked in the stellar envelope ($Z_*$) with newly synthesized metals: $y_\mathrm{SNII}\,m_{*,0}(1 - Z_*)$ released once at $t_\mathrm{SN}$ (default $y_\mathrm{SNII} = 0.025$) and $y_\mathrm{AGB}\,\Delta M_\mathrm{ej}(1 - Z_*)$ released continuously during the post-SNII AGB/Type Ia phase (Asymptotic Giant Branch—the late evolutionary stage of low and intermediate-mass stars) (default $y_\mathrm{AGB} = 0.01$). Each neighbor's metallicity updates conservatively as
+
+$$Z_j' = \frac{m_j Z_j + w_j \Delta M_{Z,\mathrm{tot}}}{m_j'},$$
+
+which reduces to pure kernel-weighted SNII enrichment when continuous mass return is disabled ($\Delta M_\mathrm{ej} = 0$). Newly enriched gas immediately couples to the tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
 
 
 ## 11. Time Integration
@@ -498,7 +514,7 @@ The code uses a second-order Kick-Drift-Kick (KDK) leapfrog integrator. For a st
 3. **Force & Flux Evaluation:** Updates cosmology, rebuilds LBVH trees, computes PM gravity, solves gas densities and smoothing lengths, predicts gas velocities and adiabatic pressures to the current global time, computes MFM gradients and Riemann impulses, and evaluates short-range TreePM gravity.
 4. **Kick 2:** Advances particle velocities by $\Delta t/2$ using the new gravitational accelerations, applies the accumulated hydrodynamic and metal-diffusion impulses to gas particles, applies Hubble drag and expansion cooling, and performs DEF/entropy arbitration.
 5. **Cooling:** Applies implicit radiative cooling to active gas particles.
-6. **Star Formation & Feedback:** Evaluates stochastic star formation on active gas particles and triggers Type II supernova thermal feedback and metal enrichment for eligible star particles.
+6. **Star Formation & Feedback:** Evaluates stochastic star formation on active gas particles and triggers feedback and metal enrichment for eligible star particles.
 
 
 ### 11.2 Individual Particle Timesteps
@@ -669,6 +685,7 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 - Hopkins, P. F. et al. 2018, MNRAS, 480, 800 (FIRE-2)
 - Karras, T. 2012, Proc. High Performance Graphics (HPG 2012), 29–37
 - Lauterbach, C. et al. 2009, Computer Graphics Forum, 28, 1427
+- Leitner, S. N. & Kravtsov, A. V. 2011, ApJ, 734, 48
 - McNally, C. P., Lyra, W. & Passy, J.-C. 2012, ApJS, 201, 18
 - Monaghan, J. J. 1992, ARA&A, 30, 543
 - Peebles, P. J. E. 1980, The Large-Scale Structure of the Universe, Princeton Univ. Press

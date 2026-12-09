@@ -444,11 +444,11 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
         state.cooling.apply_cooling(state.gas, config, state.scale_factor);
     }
 
-    if (config.enable_sn_feedback) {
+    if (config.enable_sn_feedback || config.enable_stellar_mass_return) {
         ScopedTimer timer(diag, TimerRegion::Stars);
-        state.stellar_feedback.apply_sn_feedback(state.stars, state.gas, config,
-                                                 state.total_time,
-                                                 state.scale_factor);
+        state.stellar_feedback.apply_feedback(state.stars, state.gas, config,
+                                              state.total_time,
+                                              state.scale_factor);
     }
 
     if (config.enable_star_formation) {

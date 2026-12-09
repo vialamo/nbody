@@ -241,6 +241,8 @@ def generate_dashboard(snapshot_dir, pair_dir=None):
     ke_dm_list, fractional_errors_dm = [], []
     ke_stars_list = []
     cold_gas_fracs, star_mass_fracs, star_mass_code_list = [], [], []
+    star_init_mass_fracs, star_init_mass_code_list, returned_mass_fracs = [], [], []
+    final_gas_mass_ratio = (1.0, 1.0)
     mean_gas_z_solar, cold_gas_z_solar = [], []
     exploded_star_counts = []
 
@@ -316,22 +318,29 @@ def generate_dashboard(snapshot_dir, pair_dir=None):
                 s_y = f['Stars/position_y'][:] * box_h_mpc
                 s_z = f['Stars/position_z'][:] * box_h_mpc
                 s_mass = f['Stars/mass'][:]
+                s_init_mass = f['Stars/initial_mass'][:] if 'Stars/initial_mass' in f else s_mass
                 s_vx = f['Stars/velocity_x'][:]
                 s_vy = f['Stars/velocity_y'][:]
                 s_vz = f['Stars/velocity_z'][:]
                 num_star_particles = len(s_mass)
                 star_mass_total = np.sum(s_mass)
+                star_init_mass_total = np.sum(s_init_mass)
                 ke_stars_code = np.sum(0.5 * s_mass * (s_vx ** 2 + s_vy ** 2 + s_vz ** 2))
                 num_exploded = int(np.sum(f['Stars/has_exploded'][:] > 0)) if 'Stars/has_exploded' in f else 0
             else:
                 s_x = s_y = s_z = s_mass = np.array([])
                 num_star_particles = 0
                 star_mass_total = 0.0
+                star_init_mass_total = 0.0
                 ke_stars_code = 0.0
                 num_exploded = 0
 
             ke_stars_list.append(ke_stars_code * energy_conv)
             star_mass_code_list.append(star_mass_total)
+            star_init_mass_code_list.append(star_init_mass_total)
+            returned_mass_fracs.append(
+                (1.0 - star_mass_total / star_init_mass_total) if star_init_mass_total > 0.0 else 0.0
+            )
             exploded_star_counts.append(num_exploded)
 
             # Total Power Spectrum (DM + Gas + Stars)
@@ -455,9 +464,15 @@ def generate_dashboard(snapshot_dir, pair_dir=None):
                 if total_baryon_mass > 0:
                     cold_gas_fracs.append(np.sum(gas_mass[cold_dense_mask]) / total_baryon_mass)
                     star_mass_fracs.append(star_mass_total / total_baryon_mass)
+                    star_init_mass_fracs.append(star_init_mass_total / total_baryon_mass)
                 else:
                     cold_gas_fracs.append(0.0)
                     star_mass_fracs.append(0.0)
+                    star_init_mass_fracs.append(0.0)
+                    
+                if i == len(files) - 1 and num_gas_particles > 0 and init_gas_1d > 0:
+                    m_gas_0 = total_baryon_mass / (init_gas_1d ** 3)
+                    final_gas_mass_ratio = (np.min(gas_mass) / m_gas_0, np.max(gas_mass) / m_gas_0)
 
                 if i in target_indices:
                     safe_od = np.maximum(overdensity, 1e-10)
@@ -480,7 +495,7 @@ def generate_dashboard(snapshot_dir, pair_dir=None):
             continue
 
         dt_yr = (times_gyr[i_end] - times_gyr[i_start]) * 1e9
-        dm_star_msun = max(0.0, (star_mass_code_list[i_end] - star_mass_code_list[i_start]) * u_mass_msun)
+        dm_star_msun = max(0.0, (star_init_mass_code_list[i_end] - star_init_mass_code_list[i_start]) * u_mass_msun)
         if dt_yr > 0.0 and box_vol_mpc3 > 0.0:
             sfrd_list.append(dm_star_msun / (dt_yr * box_vol_mpc3))
         else:
@@ -719,6 +734,9 @@ def generate_dashboard(snapshot_dir, pair_dir=None):
         axs[2, 1].plot(scale_factors, cold_gas_fracs, color='teal', lw=2, label=r'Cold Gas ($T<10^4$ K, $\delta>100$)')
         if any(f > 0.0 for f in star_mass_fracs):
             axs[2, 1].plot(scale_factors, star_mass_fracs, color='goldenrod', lw=2, label='Stars')
+            if any(r > 1e-4 for r in returned_mass_fracs):
+                axs[2, 1].plot(scale_factors, star_init_mass_fracs, color='goldenrod', lw=1.2, linestyle=':', alpha=0.8, label='Stars (Formed)')
+                axs[2, 1].fill_between(scale_factors, star_mass_fracs, star_init_mass_fracs, color='goldenrod', alpha=0.2, label='Returned Mass')
 
         axs[2, 1].set(xlabel='Scale Factor (a)', ylabel=r'Baryon Mass Fraction ($M / M_{\rm b}$)', title='Baryon Conversion & Star Formation')
 
@@ -846,6 +864,7 @@ def generate_dashboard(snapshot_dir, pair_dir=None):
     axs[2, 2].axis('off')
     n_dm_1d = str(int(np.cbrt(num_dm_particles_total))) + '³' if num_dm_particles_total > 0 else '0³'
     final_star_pct = (star_mass_fracs[-1] * 100.0) if star_mass_fracs else 0.0
+    final_ret_pct = (returned_mass_fracs[-1] * 100.0) if returned_mass_fracs else 0.0
 
     info_text = (
         f"SIMULATION: {os.path.basename(os.path.normpath(snapshot_dir))}\n\n"
@@ -853,7 +872,8 @@ def generate_dashboard(snapshot_dir, pair_dir=None):
         f"{'Grid':<14}: {str(mesh_size) + '³'}\n"
         f"{'DM particles':<14}: {n_dm_1d} ({num_dm_particles_total})\n"
         f"{'Gas particles':<14}: {num_gas_particles} (init {init_gas_1d}³)\n"
-        f"{'Star particles':<14}: {num_star_particles} ({final_star_pct:.1f}% M_b)\n\n"
+        f"{'Gas mass':<14}: {final_gas_mass_ratio[0]:.2f}–{final_gas_mass_ratio[1]:.2f}x m_0\n"
+        f"{'Star particles':<14}: {num_star_particles} ({final_star_pct:.1f}% M_b, {final_ret_pct:.1f}% ret.)\n\n"
         f"Cosmology & Physics:\n"
         f"  {'Ω_m':<3}: {omega_m:<8} | {'Hubble (h)':<12}: {h_val:.2f}\n"
         f"  {'Ω_b':<3}: {omega_b:<8} | {'Gamma (γ)':<12}: {gamma:.3f}\n"
