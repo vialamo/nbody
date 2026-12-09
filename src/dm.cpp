@@ -16,7 +16,7 @@ DMParticleSystem::DMParticleSystem(const Config& config) {
 
 void DMParticleSystem::add_particle(double px, double py, double pz, double vx,
                                     double vy, double vz, double m) {
-    add_base_particle(px, py, pz, vx, vy, vz, 0, 0, 0, m);
+    add_base_particle(px, py, pz, vx, vy, vz, m);
 
     h.push_back(0.05);
     rho.push_back(0.0);

@@ -78,7 +78,8 @@ size_t StarFormation::apply_star_formation(GasParticleSystem& gas,
             stars.add_particle(
                 gas.pos_x[i], gas.pos_y[i], gas.pos_z[i], gas.vel_x[i],
                 gas.vel_y[i], gas.vel_z[i], gas.acc_x[i], gas.acc_y[i],
-                gas.acc_z[i], gas.mass[i], gas.metal_frac[i], t, gas.ti_step[i],
+                gas.acc_z[i], gas.acc_pm_x[i], gas.acc_pm_y[i], gas.acc_pm_z[i],
+                gas.mass[i], gas.metal_frac[i], t, gas.ti_step[i],
                 gas.ti_current[i], gas.ti_end[i], gas.is_active[i]);
 
             // Track energy removed from gas and transferred to stars

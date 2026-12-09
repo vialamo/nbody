@@ -17,13 +17,17 @@ enum class TimerRegion {
     PP,
     Hydro,
     Cool,
+    Stars,
+    Timer,
+    Sync,
+    KDK,
     IO,
     Tree,
     Density,
     PP_GPU,
     NUM_REGIONS
 };
-enum class GPUProfRegion { Transf, Ret, Compute, Tree, NUM_PROF_REGIONS };
+enum class GPUProfRegion { Transf, Ret, Compute, Tree, Dens, NUM_PROF_REGIONS };
 
 class Diagnostics {
    private:

@@ -163,9 +163,11 @@ void GravitySolver::resize_buffers(size_t required_capacity) {
 }
 
 void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
-                                             const Config& config) {
+                                             const Config& config,
+                                             Diagnostics& diag) {
     if (!config.use_adaptive_softening_dm || dm.num_particles == 0) return;
 
+    auto start_dens = std::chrono::high_resolution_clock::now();
     const size_t n_dm = dm.num_particles;
     resize_buffers(n_dm);
 
@@ -338,6 +340,12 @@ void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
         loc_dm_rho[orig] = loc_u_m[i] * number_density;
         loc_dm_omega[orig] = omega_val;
     }
+
+    auto end_dens = std::chrono::high_resolution_clock::now();
+    diag.add_prof_time(GPUProfRegion::Dens,
+                       std::chrono::duration_cast<std::chrono::microseconds>(
+                           end_dens - start_dens)
+                           .count());
 }
 
 void GravitySolver::pack_species(size_t n, size_t offset, uint8_t type,
@@ -849,6 +857,10 @@ void GravitySolver::update_softening(double a, const Config& config) {
 
 void GravitySolver::reset_accels(SimState& state, const Config& config) const {
     state.for_each_species([](ParticleBase& p) { p.reset_active_accels(); });
+}
+void GravitySolver::seed_accels_from_pm(SimState& state) const {
+    state.for_each_species(
+        [](ParticleBase& p) { p.seed_active_accels_from_pm(); });
 }
 
 GravitySolver::GravitySolver() {}

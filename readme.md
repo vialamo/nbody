@@ -172,6 +172,7 @@ Defines the cosmological model of the universe.
 * **`pm_smoothing_cells`**: The scale ($r_s$) of the Fourier-space Gaussian filter, defined in units of grid cells. Determines how smoothly the grid force is blunted to avoid anisotropic grid artifacts.
 * **`cutoff_radius_factor`**: A multiplier that defines the cutoff radius relative to the smoothing scale ($r_c = \text{factor} \times r_s$). Because the short-range force is an erfc exponential decay, the cutoff must be placed far enough out to avoid force discontinuity.
 * **`tree_opening_angle`**: Barnes–Hut opening angle ($\theta$) for the TreePM short-range gravity solver. An internal LBVH node of size $s$ at distance $d$ is approximated as a monopole when $s / d < \theta$ and the node does not overlap the particle's or node's softening radius. Smaller values improve force accuracy at the cost of runtime. Set to `0.0` to disable monopole approximations and force exact particle–particle (PP) evaluation.
+* **`pm_max_bin_depth`**: Controls how frequently the long-range Particle-Mesh (PM) gravity solver is evaluated when `individual_particle_time` is enabled. The PM grid is updated only on steps aligned with `TIMEBASE >> pm_max_bin_depth` (i.e., $2^{\text{pm\_max\_bin\_depth}}$ times per base step), while intermediate micro-steps reuse the cached PM accelerations alongside freshly computed short-range PP forces. Valid values range from `0` (once per base step) to `30` (every micro-step).
 
 ### `[initial_conditions]`
 

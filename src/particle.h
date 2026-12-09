@@ -16,8 +16,10 @@ class ParticleBase {
     std::vector<double> vel_x, vel_y,
         vel_z;  // Comoving velocity [Code Velocity]
     std::vector<double> acc_x, acc_y,
-        acc_z;                 // Comoving gravitational acceleration
-                               // [Code Vel / Code Time]
+        acc_z;  // Comoving gravitational acceleration
+                // [Code Vel / Code Time]
+    std::vector<double> acc_pm_x, acc_pm_y,
+        acc_pm_z;  // Cached long-range PM acceleration [Code Vel / Code Time]
     std::vector<double> mass;  // [Code Mass]
 
     EnergyBudget budget;
@@ -48,6 +50,18 @@ class ParticleBase {
             acc_x[i] = 0.0;
             acc_y[i] = 0.0;
             acc_z[i] = 0.0;
+        }
+    }
+
+    void seed_active_accels_from_pm() {
+        size_t num_active = get_num_active();
+        if (num_active == 0) return;
+#pragma omp parallel for schedule(static)
+        for (size_t k = 0; k < num_active; ++k) {
+            const size_t i = active_indices[k];
+            acc_x[i] = acc_pm_x[i];
+            acc_y[i] = acc_pm_y[i];
+            acc_z[i] = acc_pm_z[i];
         }
     }
 
@@ -87,6 +101,10 @@ class ParticleBase {
         acc_y.reserve(n);
         acc_z.reserve(n);
 
+        acc_pm_x.reserve(n);
+        acc_pm_y.reserve(n);
+        acc_pm_z.reserve(n);
+
         mass.reserve(n);
         cic_data.reserve(n);
 
@@ -103,8 +121,9 @@ class ParticleBase {
     }
 
     void add_base_particle(double px, double py, double pz, double vx,
-                           double vy, double vz, double ax, double ay,
-                           double az, double m, uint64_t step = 0,
+                           double vy, double vz, double m, double ax = 0,
+                           double ay = 0, double az = 0, double apmx = 0,
+                           double apmy = 0, double apmz = 0, uint64_t step = 0,
                            uint64_t current = 0, uint64_t end = 0,
                            uint8_t active = 1) {
         pos_x.push_back(px);
@@ -116,6 +135,9 @@ class ParticleBase {
         acc_x.push_back(ax);
         acc_y.push_back(ay);
         acc_z.push_back(az);
+        acc_pm_x.push_back(apmx);
+        acc_pm_y.push_back(apmy);
+        acc_pm_z.push_back(apmz);
         mass.push_back(m);
         ti_step.push_back(step);
         ti_current.push_back(current);
@@ -139,6 +161,9 @@ class ParticleBase {
         permute_array(acc_x, scratch_double, order);
         permute_array(acc_y, scratch_double, order);
         permute_array(acc_z, scratch_double, order);
+        permute_array(acc_pm_x, scratch_double, order);
+        permute_array(acc_pm_y, scratch_double, order);
+        permute_array(acc_pm_z, scratch_double, order);
         permute_array(mass, scratch_double, order);
         permute_array(ti_step, scratch_uint64, order);
         permute_array(ti_current, scratch_uint64, order);
@@ -181,6 +206,9 @@ class ParticleBase {
         swap_and_pop(acc_x, idx, n);
         swap_and_pop(acc_y, idx, n);
         swap_and_pop(acc_z, idx, n);
+        swap_and_pop(acc_pm_x, idx, n);
+        swap_and_pop(acc_pm_y, idx, n);
+        swap_and_pop(acc_pm_z, idx, n);
         swap_and_pop(mass, idx, n);
 
         // Spatial hashing (bvh_nodes is rebuilt in build_lbvh)

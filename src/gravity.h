@@ -61,7 +61,8 @@ class GravitySolver {
     GravitySolver(const GravitySolver&) = delete;
     GravitySolver& operator=(const GravitySolver&) = delete;
 
-    void compute_dm_density_and_h(DMParticleSystem& dm, const Config& config);
+    void compute_dm_density_and_h(DMParticleSystem& dm, const Config& config,
+                                  Diagnostics& diag);
     void update_softening(double a, const Config& config);
 
     void add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
@@ -72,6 +73,7 @@ class GravitySolver {
                      StarParticleSystem& stars, Diagnostics& diag);
 
     void reset_accels(SimState& state, const Config& config) const;
+    void seed_accels_from_pm(SimState& state) const;
 
     double get_timestep(const DMParticleSystem& dm,
                         const GasParticleSystem& gas,

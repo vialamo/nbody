@@ -76,7 +76,7 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
                                      double vy, double vz, double m,
                                      double initial_u, double initial_h,
                                      double z_metal) {
-    add_base_particle(px, py, pz, vx, vy, vz, 0, 0, 0, m);
+    add_base_particle(px, py, pz, vx, vy, vz, m);
 
     hydro_acc_x.push_back(0.0);
     hydro_acc_y.push_back(0.0);

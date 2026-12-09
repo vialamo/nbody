@@ -91,30 +91,31 @@ void bin_and_add_mass(const Config& config, size_t num_particles,
     }
 }
 
-void interpolate_forces(const Config& config,
-                        const std::vector<int>& active_indices,
+void interpolate_forces(const Config& config, size_t num_particles,
                         const std::vector<CIC_Data>& cic_data,
                         const PM::Grid3D& ax_grid, const PM::Grid3D& ay_grid,
-                        const PM::Grid3D& az_grid, std::vector<double>& acc_x,
-                        std::vector<double>& acc_y,
-                        std::vector<double>& acc_z) {
-    if (active_indices.empty()) return;
+                        const PM::Grid3D& az_grid,
+                        std::vector<double>& acc_pm_x,
+                        std::vector<double>& acc_pm_y,
+                        std::vector<double>& acc_pm_z) {
+    if (num_particles == 0) return;
 
-    const size_t num_particles = active_indices.size();
+    acc_pm_x.resize(num_particles);
+    acc_pm_y.resize(num_particles);
+    acc_pm_z.resize(num_particles);
+
     const int Nx = config.mesh_size.x;
     const int Ny = config.mesh_size.y;
     const int Nz = config.mesh_size.z;
 
 #pragma omp parallel for schedule(static)
-    for (size_t k = 0; k < num_particles; ++k) {
-        const size_t i = active_indices[k];
+    for (size_t i = 0; i < num_particles; ++i) {
         const auto& cd = cic_data[i];
 
         int ix0 = (cd.ix + Nx) % Nx, ix1 = (cd.ix + 1 + Nx) % Nx;
         int iy0 = (cd.iy + Ny) % Ny, iy1 = (cd.iy + 1 + Ny) % Ny;
         int iz0 = (cd.iz + Nz) % Nz, iz1 = (cd.iz + 1 + Nz) % Nz;
 
-        // Gather force from the 8 intersecting grid nodes
         auto interp = [&](const PM::Grid3D& grid) {
             return grid(ix0, iy0, iz0) * cd.w000 +
                    grid(ix1, iy0, iz0) * cd.w100 +
@@ -126,9 +127,9 @@ void interpolate_forces(const Config& config,
                    grid(ix1, iy1, iz1) * cd.w111;
         };
 
-        acc_x[i] = interp(ax_grid);
-        acc_y[i] = interp(ay_grid);
-        acc_z[i] = interp(az_grid);
+        acc_pm_x[i] = interp(ax_grid);
+        acc_pm_y[i] = interp(ay_grid);
+        acc_pm_z[i] = interp(az_grid);
     }
 }
 }  // namespace
@@ -223,16 +224,17 @@ void PM::bin_and_assign_mass(SimState& state, const Config& config) {
 
 void PM::interpolate_forces(SimState& state, const Config& config) {
     DMParticleSystem& dm = state.dm;
-    ::interpolate_forces(config, dm.active_indices, dm.cic_data, acc_x, acc_y,
-                         acc_z, dm.acc_x, dm.acc_y, dm.acc_z);
+    ::interpolate_forces(config, dm.num_particles, dm.cic_data, acc_x, acc_y,
+                         acc_z, dm.acc_pm_x, dm.acc_pm_y, dm.acc_pm_z);
 
     GasParticleSystem& gas = state.gas;
-    ::interpolate_forces(config, gas.active_indices, gas.cic_data, acc_x, acc_y,
-                         acc_z, gas.acc_x, gas.acc_y, gas.acc_z);
+    ::interpolate_forces(config, gas.num_particles, gas.cic_data, acc_x, acc_y,
+                         acc_z, gas.acc_pm_x, gas.acc_pm_y, gas.acc_pm_z);
 
     StarParticleSystem& stars = state.stars;
-    ::interpolate_forces(config, stars.active_indices, stars.cic_data, acc_x,
-                         acc_y, acc_z, stars.acc_x, stars.acc_y, stars.acc_z);
+    ::interpolate_forces(config, stars.num_particles, stars.cic_data, acc_x,
+                         acc_y, acc_z, stars.acc_pm_x, stars.acc_pm_y,
+                         stars.acc_pm_z);
 }
 
 void PM::compute_acceleration(SimState& state, const Config& config) {

@@ -19,9 +19,10 @@ class StarParticleSystem : public ParticleBase {
     void build_lbvh(const Config& config);
 
     void add_particle(double px, double py, double pz, double vx, double vy,
-                      double vz, double ax, double ay, double az, double m,
-                      double metal_frac, double t, uint64_t ti_step,
-                      uint64_t ti_current, uint64_t ti_end, uint8_t active);
+                      double vz, double ax, double ay, double az, double apmx,
+                      double apmy, double apmz, double m, double metal_frac,
+                      double t, uint64_t ti_step, uint64_t ti_current,
+                      uint64_t ti_end, uint8_t active);
 
     void update_particle_timesteps(const Config& config,
                                    double softening_length,

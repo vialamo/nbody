@@ -109,6 +109,8 @@ void Config::compute_derived_data() {
     // Snap to the nearest lower power of 2
     fixed_dt = std::pow(2.0, std::floor(std::log2(raw_fixed_dt)));
     timebase_to_float = fixed_dt / static_cast<double>(TimeConstants::TIMEBASE);
+    ti_pm_step = TimeConstants::TIMEBASE >> pm_max_bin_depth;
+    if (ti_pm_step == 0) ti_pm_step = 1;
 
     double total_gas_mass = total_mass * (omega_baryon / omega_m);
     mean_gas_density_code =
@@ -159,6 +161,8 @@ void Config::load(const std::string& filename) {
                                                 pm_smoothing_cells);
     tree_opening_angle = config_file.get_double("gravity", "tree_opening_angle",
                                                 tree_opening_angle);
+    pm_max_bin_depth =
+        config_file.get_int("gravity", "pm_max_bin_depth", pm_max_bin_depth);
 
     std::string ics_str = config_file.get(
         "initial_conditions", "setup", InitialConfig::to_string(initial_setup));
@@ -303,6 +307,12 @@ void Config::load(const std::string& filename) {
         throw std::runtime_error(
             "Error: num_dm_particles_1d and num_gas_particles_1d must be zero "
             "or greater, and both can't be zero.");
+    }
+    if (pm_max_bin_depth < 0 ||
+        pm_max_bin_depth > TimeConstants::MAX_TIMESTEP_BIN_DEPTH) {
+        throw std::runtime_error(
+            "Error: pm_max_bin_depth must be between 0 and "
+            "MAX_TIMESTEP_BIN_DEPTH.");
     }
 
     compute_derived_data();

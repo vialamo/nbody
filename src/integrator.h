@@ -38,7 +38,7 @@ class Integrator {
     void apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt, double a,
                         double H, const Config& config, bool is_kick1);
     void compute_forces(SimState& state, const Config& config,
-                        Diagnostics& diag);
+                        Diagnostics& diag, bool force_pm = false);
 
 #ifdef GPU_CPU_PARALLEL_EXECUTION
     Worker pp_worker;

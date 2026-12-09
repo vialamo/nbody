@@ -305,7 +305,7 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
 }
 
 void Integrator::compute_forces(SimState& state, const Config& config,
-                                Diagnostics& diag) {
+                                Diagnostics& diag, bool force_pm) {
     // Update softening
     state.gravity.update_softening(state.scale_factor, config);
 
@@ -321,11 +321,20 @@ void Integrator::compute_forces(SimState& state, const Config& config,
 
     // PM
     {
-        ScopedTimer pm_timer(diag, TimerRegion::PM);
+        ScopedTimer timer(diag, TimerRegion::PM);
         if (config.use_pm) {
-            state.pm.bin_and_assign_mass(state, config);
-            state.pm.compute_acceleration(state, config);
-            state.pm.interpolate_forces(state, config);
+            const bool do_pm_step =
+                force_pm || !config.individual_particle_timesteps ||
+                ((state.ti_total_time % config.ti_pm_step) == 0);
+
+            if (do_pm_step) {
+                state.pm.bin_and_assign_mass(state, config);
+                state.pm.compute_acceleration(state, config);
+                state.pm.interpolate_forces(state, config);
+            }
+            // Seed active particles with their latest cached PM acceleration
+            // before add_pp_accel (+=) adds the short-range PP acceleration
+            state.gravity.seed_accels_from_pm(state);
         } else {
             state.gravity.reset_accels(state, config);
         }
@@ -336,10 +345,10 @@ void Integrator::compute_forces(SimState& state, const Config& config,
         if (config.use_adaptive_softening_dm) {
 #ifdef GPU_CPU_PARALLEL_EXECUTION
             pp_worker.launch([&]() {
-                state.gravity.compute_dm_density_and_h(state.dm, config);
+                state.gravity.compute_dm_density_and_h(state.dm, config, diag);
             });
 #else
-            state.gravity.compute_dm_density_and_h(state.dm, config);
+            state.gravity.compute_dm_density_and_h(state.dm, config, diag);
 #endif
         }
 
@@ -356,7 +365,7 @@ void Integrator::compute_forces(SimState& state, const Config& config,
     // PP
 #ifdef GPU_CPU_PARALLEL_EXECUTION
     if (config.use_pp) {
-        ScopedTimer pp_timer(diag, TimerRegion::PP);
+        ScopedTimer timer(diag, TimerRegion::PP);
         pp_worker.launch([&]() {
             ScopedTimer pp_timer(diag, TimerRegion::PP_GPU);
             state.gravity.add_pp_accel(state.dm, state.gas, state.stars,
@@ -371,7 +380,7 @@ void Integrator::compute_forces(SimState& state, const Config& config,
     }
 
     if (config.use_pp) {
-        ScopedTimer pp_timer(diag, TimerRegion::PP);
+        ScopedTimer timer(diag, TimerRegion::PP);
 #ifdef GPU_CPU_PARALLEL_EXECUTION
         pp_worker.wait();
 #else
@@ -399,16 +408,23 @@ void Integrator::apply_kick(SimState& state, uint64_t ti_dt,
 void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
                           Diagnostics& diag) {
     // Clock sync and wake-ups
-    state.dm.sync_and_activate(ti_dt, config);
-    state.gas.sync_and_activate(*this, ti_dt, state.scale_factor,
-                                state.hubble_param, config);
-    state.stars.sync_and_activate(ti_dt, config);
+    {
+        ScopedTimer timer(diag, TimerRegion::Sync);
+        state.dm.sync_and_activate(ti_dt, config);
+        state.gas.sync_and_activate(*this, ti_dt, state.scale_factor,
+                                    state.hubble_param, config);
+        state.stars.sync_and_activate(ti_dt, config);
+    }
 
-    // KICK 1 (Half step)
-    apply_kick(state, ti_dt, config, true);
+    {
+        ScopedTimer timer(diag, TimerRegion::KDK);
 
-    // DRIFT
-    apply_drift(state, config, diag);
+        // KICK 1 (Half step)
+        apply_kick(state, ti_dt, config, true);
+
+        // DRIFT
+        apply_drift(state, config, diag);
+    }
 
     // Update cosmology and compute forces
     state.ti_total_time += ti_dt;
@@ -418,20 +434,25 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
     compute_forces(state, config, diag);
 
     // KICK 2 (Half step)
-    apply_kick(state, ti_dt, config, false);
+    {
+        ScopedTimer timer(diag, TimerRegion::KDK);
+        apply_kick(state, ti_dt, config, false);
+    }
 
     if (config.enable_cooling) {
-        ScopedTimer cooling_timer(diag, TimerRegion::Cool);
+        ScopedTimer timer(diag, TimerRegion::Cool);
         state.cooling.apply_cooling(state.gas, config, state.scale_factor);
     }
 
     if (config.enable_sn_feedback) {
+        ScopedTimer timer(diag, TimerRegion::Stars);
         state.stellar_feedback.apply_sn_feedback(state.stars, state.gas, config,
                                                  state.total_time,
                                                  state.scale_factor);
     }
 
     if (config.enable_star_formation) {
+        ScopedTimer timer(diag, TimerRegion::Stars);
         state.star_formation.apply_star_formation(
             state.gas, state.stars, config, state.total_time,
             state.scale_factor, state.hubble_param,
@@ -439,7 +460,10 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
     }
 
     // Time bin assignment
-    update_timesteps(state, config);
+    {
+        ScopedTimer timer(diag, TimerRegion::Timer);
+        update_timesteps(state, config);
+    }
 }
 
 void Integrator::initialize(SimState& state, const Config& config) {
@@ -458,7 +482,7 @@ void Integrator::initialize(SimState& state, const Config& config) {
     state.stars.sync_and_activate(0, config);
 
     Diagnostics dummy_diag;
-    compute_forces(state, config, dummy_diag);
+    compute_forces(state, config, dummy_diag, true);
 
     update_timesteps(state, config);
 

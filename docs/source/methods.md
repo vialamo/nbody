@@ -191,6 +191,8 @@ $$\mathbf{g}(\mathbf{x}_i) = -\frac{1}{a^3\,\Delta x}\left[\frac{2}{3}\left(\phi
 
 applied independently along each axis. The acceleration is then interpolated back to particle positions using the cached CIC weights.
 
+**Sub-stepped PM cadence.** Because the Gaussian-smoothed long-range field varies on much longer timescales than the short-range PP forces, the PM solver is not evaluated on every micro-step when individual particle timesteps are enabled. Instead, the PM grid is updated only on integer timestamps aligned with $\Delta t_{\mathrm{PM}} = \mathrm{TIMEBASE} / 2^{\texttt{pm\_max\_bin\_depth}}$, refreshing the cached long-range acceleration $\mathbf{a}_{\mathrm{PM}}$ for all particles. On intermediate micro-steps, the PM calculation is skipped and active particles are seeded with their cached $\mathbf{a}_{\mathrm{PM}}$.
+
 ### 5.3 Short-Range Tree Force
 
 The short-range tree force provides the near-field gravity missing from the PM mesh. For each leaf-level particle pair $(i, j)$ with $r_{ij} < r_\mathrm{cut}$, the direct particle–particle (PP) force is

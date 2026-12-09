@@ -10,12 +10,13 @@ StarParticleSystem::StarParticleSystem(const Config& config) {}
 
 void StarParticleSystem::add_particle(double px, double py, double pz,
                                       double vx, double vy, double vz,
-                                      double ax, double ay, double az, double m,
-                                      double mfrac, double t, uint64_t tstep,
-                                      uint64_t tcurrent, uint64_t tend,
-                                      uint8_t active) {
-    add_base_particle(px, py, pz, vx, vy, vz, ax, ay, az, m, tstep, tcurrent,
-                      tend, active);
+                                      double ax, double ay, double az,
+                                      double apmx, double apmy, double apmz,
+                                      double m, double mfrac, double t,
+                                      uint64_t tstep, uint64_t tcurrent,
+                                      uint64_t tend, uint8_t active) {
+    add_base_particle(px, py, pz, vx, vy, vz, m, ax, ay, az, apmx, apmy, apmz,
+                      tstep, tcurrent, tend, active);
 
     birth_time.push_back(t);
     initial_mass.push_back(m);

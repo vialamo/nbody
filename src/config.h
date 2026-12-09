@@ -75,6 +75,10 @@ struct Config {
     double cutoff_radius_factor = 4.5;
     double pm_smoothing_cells = 1.25;
     double tree_opening_angle = 0.5;
+    int pm_max_bin_depth = TimeConstants::MAX_TIMESTEP_BIN_DEPTH;
+    // PM runs every TIMEBASE >> pm_max_bin_depth
+    // (0 = once per base step, 2 = 4x per base step,
+    //  30 = every micro-step)
 
     // Initial conditions
     InitialSetup initial_setup = InitialSetup::Cosmological;
@@ -172,6 +176,7 @@ struct Config {
 
     double fixed_dt = 0;
     double timebase_to_float = 0.0;
+    uint64_t ti_pm_step = TimeConstants::TIMEBASE;
 
     // Derived unit conversions (calculated once)
     double unit_length_mpc = 0.0;    // 1 code length = X Mpc

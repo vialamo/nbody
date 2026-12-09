@@ -43,6 +43,8 @@ double Diagnostics::get_average_overhead() const {
     double total_physics =
         get_average(TimerRegion::PM) + get_average(TimerRegion::PP) +
         get_average(TimerRegion::Hydro) + get_average(TimerRegion::Cool) +
+        get_average(TimerRegion::Stars) + get_average(TimerRegion::Timer) +
+        get_average(TimerRegion::Sync) + get_average(TimerRegion::KDK) +
         get_average(TimerRegion::Tree) + get_average(TimerRegion::Density);
     return get_average(TimerRegion::Step) - total_physics;
 }
