@@ -1243,6 +1243,53 @@ void initialize_soundwave(SimState& state, const Config& config) {
         }
     }
 }
+
+void fill_padded_hessian_k(const std::vector<std::complex<double>>& phi1_k,
+                           std::vector<std::complex<double>>& pad_k,
+                           const Vec3i& M, int Mpx, int Mpy, int Mpz,
+                           const Vec3& domain_size, int alpha, int beta) {
+    std::fill(pad_k.begin(), pad_k.end(), std::complex<double>(0.0, 0.0));
+
+    const int Mx = M.x;
+    const int My = M.y;
+    const int Mz = M.z;
+    const size_t Mz_half = static_cast<size_t>(Mz / 2 + 1);
+    const size_t Mpz_half = static_cast<size_t>(Mpz / 2 + 1);
+
+#pragma omp parallel for collapse(2) schedule(static)
+    for (int i = 0; i < Mx; ++i) {
+        for (int j = 0; j < My; ++j) {
+            for (int k = 0; k < Mz / 2 + 1; ++k) {
+                if (i == 0 && j == 0 && k == 0) continue;
+                if ((Mx % 2 == 0 && i == Mx / 2) ||
+                    (My % 2 == 0 && j == My / 2) ||
+                    (Mz % 2 == 0 && k == Mz / 2)) {
+                    continue;
+                }
+
+                const int ikx = (i <= Mx / 2) ? i : (i - Mx);
+                const int iky = (j <= My / 2) ? j : (j - My);
+                const int ikz = k;
+
+                const double kv[3] = {ikx * 2.0 * M_PI / domain_size.x,
+                                      iky * 2.0 * M_PI / domain_size.y,
+                                      ikz * 2.0 * M_PI / domain_size.z};
+
+                const size_t idx = (static_cast<size_t>(i) * My + j) * Mz_half +
+                                   static_cast<size_t>(k);
+
+                const int pad_i = (ikx >= 0) ? ikx : (ikx + Mpx);
+                const int pad_j = (iky >= 0) ? iky : (iky + Mpy);
+                const size_t pad_idx =
+                    (static_cast<size_t>(pad_i) * Mpy + pad_j) * Mpz_half +
+                    static_cast<size_t>(ikz);
+
+                pad_k[pad_idx] = -kv[alpha] * kv[beta] * phi1_k[idx];
+            }
+        }
+    }
+}
+
 }  // namespace
 
 /* Computes the initial 2LPT displacement and velocity fields.
@@ -1260,7 +1307,7 @@ void initialize_soundwave(SimState& state, const Config& config) {
  * - vel_dx, vel_dy, vel_dz: Total 3D velocity-displacement vectors
  *   (f_1 * D_1 * psi^(1) + f_2 * D_2 * psi^(2)) in internal CODE UNITS;
  * multiply by H(a) to obtain comoving peculiar velocities.
- * - f, f2: First- and second-order logarithmic growth rates evaluated at the
+ * - f, f2: First and second-order logarithmic growth rates evaluated at the
  *   initial epoch.
  */
 ZeldovichField compute_zeldovich_field(double scale_factor,
@@ -1400,53 +1447,13 @@ ZeldovichField compute_zeldovich_field(double scale_factor,
         fftw_plan plan_r2c_s2 = fftw_plan_dft_r2c_3d(
             Mpx, Mpy, Mpz, pad_s2.data(), pad_k_fftw, FFTW_ESTIMATE);
 
-        // Populates pad_k with -k_alpha * k_beta * phi^(1)(k)
-        auto fill_hessian_k = [&](int alpha, int beta) {
-            std::fill(pad_k.begin(), pad_k.end(),
-                      std::complex<double>(0.0, 0.0));
-
-#pragma omp parallel for collapse(2) schedule(static)
-            for (int i = 0; i < Mx; ++i) {
-                for (int j = 0; j < My; ++j) {
-                    for (int k = 0; k < Mz / 2 + 1; ++k) {
-                        if (i == 0 && j == 0 && k == 0) continue;
-                        if ((Mx % 2 == 0 && i == Mx / 2) ||
-                            (My % 2 == 0 && j == My / 2) ||
-                            (Mz % 2 == 0 && k == Mz / 2)) {
-                            continue;
-                        }
-
-                        const int ikx = (i <= Mx / 2) ? i : (i - Mx);
-                        const int iky = (j <= My / 2) ? j : (j - My);
-                        const int ikz = k;
-
-                        const double kv[3] = {
-                            ikx * 2.0 * M_PI / config.domain_size.x,
-                            iky * 2.0 * M_PI / config.domain_size.y,
-                            ikz * 2.0 * M_PI / config.domain_size.z};
-
-                        const size_t idx =
-                            (static_cast<size_t>(i) * My + j) * Mz_half +
-                            static_cast<size_t>(k);
-
-                        const int pad_i = (ikx >= 0) ? ikx : (ikx + Mpx);
-                        const int pad_j = (iky >= 0) ? iky : (iky + Mpy);
-                        const size_t pad_idx =
-                            (static_cast<size_t>(pad_i) * Mpy + pad_j) *
-                                Mpz_half +
-                            static_cast<size_t>(ikz);
-
-                        pad_k[pad_idx] = -kv[alpha] * kv[beta] * phi1_k[idx];
-                    }
-                }
-            }
-        };
-
         // Diagonal terms: phi_xx * phi_yy + (phi_xx + phi_yy) * phi_zz
-        fill_hessian_k(0, 0);
+        fill_padded_hessian_k(phi1_k, pad_k, config.mesh_size, Mpx, Mpy, Mpz,
+                              config.domain_size, 0, 0);
         fftw_execute(plan_c2r_a);  // pad_a = phi_xx
 
-        fill_hessian_k(1, 1);
+        fill_padded_hessian_k(phi1_k, pad_k, config.mesh_size, Mpx, Mpy, Mpz,
+                              config.domain_size, 1, 1);
         fftw_execute(plan_c2r_b);  // pad_b = phi_yy
 
 #pragma omp parallel for schedule(static)
@@ -1455,7 +1462,8 @@ ZeldovichField compute_zeldovich_field(double scale_factor,
             pad_a[n] += pad_b[n];  // pad_a = phi_xx + phi_yy
         }
 
-        fill_hessian_k(2, 2);
+        fill_padded_hessian_k(phi1_k, pad_k, config.mesh_size, Mpx, Mpy, Mpz,
+                              config.domain_size, 2, 2);
         fftw_execute(plan_c2r_b);  // pad_b = phi_zz
 
 #pragma omp parallel for schedule(static)
@@ -1466,7 +1474,8 @@ ZeldovichField compute_zeldovich_field(double scale_factor,
         // Off-diagonal terms: -phi_xy^2 - phi_xz^2 - phi_yz^2
         const int off_diag[3][2] = {{0, 1}, {0, 2}, {1, 2}};
         for (const auto& pair : off_diag) {
-            fill_hessian_k(pair[0], pair[1]);
+            fill_padded_hessian_k(phi1_k, pad_k, config.mesh_size, Mpx, Mpy,
+                                  Mpz, config.domain_size, pair[0], pair[1]);
             fftw_execute(plan_c2r_b);
 
 #pragma omp parallel for schedule(static)

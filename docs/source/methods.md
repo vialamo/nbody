@@ -476,17 +476,17 @@ Eligible particles form stars at a rate $\dot{\rho}_* = c_*\,\rho / t_\mathrm{dy
 
 $$p_* = 1 - \exp\!\left(-c_*\,\frac{\Delta t}{t_\mathrm{dyn}}\right).$$
 
-When a random number $r \in [0, 1)$ drawn from a uniform distribution satisfies $r < p_*$, the entire gas particle is converted into a fixed-mass star particle inheriting its position, velocity, mass, and metallicity $Z_* = Z_\mathrm{gas}$, and the transferred kinetic and thermal energies are recorded in the global energy budget.
+When a random number $r \in [0, 1)$ drawn from a uniform distribution satisfies $r < p_*$, the entire gas particle is converted into a fixed-mass star particle inheriting its position, velocity, mass, and metallicity $Z_* = Z_\mathrm{gas}$, and its removed thermal energy is recorded in the global energy budget.
 
 ### 10.2 Stochastic Thermal Supernova Feedback
 
-Type II supernova (SNII) feedback is modeled using the stochastic thermal heating scheme of Dalla Vecchia & Schaye (2012), which mitigates numerical overcooling by concentrating energy into a small number of neighbors with a fixed temperature jump $\Delta T$ (default $10^{7.5}\;\mathrm{K}$).
+Type II supernova (SNII) feedback is modeled using the stochastic thermal heating scheme of Dalla Vecchia & Schaye (2012), which concentrates the energy into a small number of neighbors with a fixed temperature jump $\Delta T$ (default $10^{7.5}\;\mathrm{K}$). Spreading the energy uniformly across all neighbors would instead produce modest temperature increases, causing the injected heat to be radiated away before pressure forces can convert it into outward kinetic energy.
 
 When a star particle reaches age $t_\mathrm{SN} = 30\;\mathrm{Myr}$, its total available SNII energy is
 
 $$E_\mathrm{SN} = f_\mathrm{th}\,\epsilon_\mathrm{SN}\, m_{*,0},$$
 
-where $f_\mathrm{th}$ is the thermal coupling efficiency (default $1.0$), $m_{*,0}$ is the star's initial mass, and $\epsilon_\mathrm{SN} = 1.736 \times 10^{49}\;\mathrm{erg}\,M_\odot^{-1}$ corresponds to a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\;\mathrm{erg}$ per SN). The code locates the $N_\mathrm{ngb}$ nearest gas particles with total mass $M_\mathrm{ngb} = \sum_j m_j$ (evaluated after any simultaneous stellar mass return at $t_\mathrm{SN}$) and computes the heating probability
+where $f_\mathrm{th}$ is the thermal coupling efficiency (default $1.0$), $m_{*,0}$ is the star's initial mass, and $\epsilon_\mathrm{SN} = 1.736 \times 10^{49}\;\mathrm{erg}\,M_\odot^{-1}$ corresponds to a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\;\mathrm{erg}$ per SN). The code locates the $N_\mathrm{ngb}$ nearest gas particles with total mass $M_\mathrm{ngb} = \sum_j m_j$ and computes the heating probability
 
 $$p_\mathrm{heat} = \frac{E_\mathrm{SN}}{\Delta u_\mathrm{heat}\, M_\mathrm{ngb}},$$
 
@@ -512,9 +512,9 @@ $$\Delta M_{Z,\mathrm{tot}} = Z_*\,\Delta M_\mathrm{ej} + \Delta M_{Z,\mathrm{ne
 
 combining recycled metals already locked in the stellar envelope ($Z_*$) with newly synthesized metals: $y_\mathrm{SNII}\,m_{*,0}(1 - Z_*)$ released once at $t_\mathrm{SN}$ (default $y_\mathrm{SNII} = 0.025$) and $y_\mathrm{AGB}\,\Delta M_\mathrm{ej}(1 - Z_*)$ released continuously during the post-SNII AGB/Type Ia phase (Asymptotic Giant Branch—the late evolutionary stage of low and intermediate-mass stars) (default $y_\mathrm{AGB} = 0.01$). Each neighbor's metallicity updates conservatively as
 
-$$Z_j' = \frac{m_j Z_j + w_j \Delta M_{Z,\mathrm{tot}}}{m_j'},$$
+$$Z_j' = \frac{m_j Z_j + w_j \Delta M_{Z,\mathrm{tot}}}{m_j'}.$$
 
-which reduces to pure kernel-weighted SNII enrichment when continuous mass return is disabled ($\Delta M_\mathrm{ej} = 0$). Newly enriched gas immediately couples to the tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
+Newly enriched gas immediately couples to the tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
 
 
 ## 11. Time Integration

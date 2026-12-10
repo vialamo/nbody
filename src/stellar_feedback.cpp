@@ -181,17 +181,15 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 dm_z_total +=
                     config.agb_metal_yield * dm_eject * (1.0 - z_star);
             }
+            
+            // Cap returned wind/envelope ejecta metallicity to Z <= 1
+            dm_z_total = std::min(dm_z_total, dm_eject);
         }
 
         // Newly synthesized prompt SNII metals (fires once at sn_delay_myr)
         if (do_sn_burst && config.sn_metal_yield > 0.0) {
             dm_z_total +=
                 config.sn_metal_yield * stars.initial_mass[s] * (1.0 - z_star);
-        }
-
-        // If mass is ejected without a simultaneous SN burst, cap ejecta Z <= 1
-        if (do_mass_return && !do_sn_burst) {
-            dm_z_total = std::min(dm_z_total, dm_eject);
         }
 
         if (do_mass_return) {
