@@ -255,6 +255,8 @@ void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
     const int max_iter = config.max_iterations;
     const double min_h_cap = config.min_hsml_fraction * softening_length;
     const double max_h_cap = 0.5 * config.domain_size_1d;
+    const double omega_min = config.omega_min;
+    const double omega_max = config.omega_max;
     constexpr double sphere_volume_factor = (4.0 / 3.0) * M_PI;
 
 #ifdef USE_GPU
@@ -332,8 +334,8 @@ void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
             (number_density > 0.0)
                 ? (1.0 + (h_guess / (3.0 * number_density)) * dn_dh)
                 : 1.0;
-        if (omega_val < config.omega_min) omega_val = config.omega_min;
-        if (omega_val > config.omega_max) omega_val = config.omega_max;
+        if (omega_val < omega_min) omega_val = omega_min;
+        if (omega_val > omega_max) omega_val = omega_max;
 
         int orig = loc_u_orig_idx[i];
         loc_dm_h[orig] = h_guess;
