@@ -1,7 +1,11 @@
 #include "stellar_feedback.h"
 
+#include <omp.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include "config.h"
@@ -11,6 +15,30 @@
 #include "lbvh.h"
 #include "star.h"
 #include "thermodynamics.h"
+
+namespace {
+
+struct GasNeighbor {
+    int idx;
+    double r2;
+    double weight;
+};
+
+// Stateless SplitMix64 helpers give each exploding star an independent,
+// thread-safe PRNG stream seeded from StellarFeedback::rng and star index
+inline uint64_t splitmix64_next(uint64_t& state) noexcept {
+    uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+inline double uniform01(uint64_t& state) noexcept {
+    return static_cast<double>(splitmix64_next(state) >> 11) *
+           (1.0 / 9007199254740992.0);
+}
+
+}  // namespace
 
 StellarFeedback::StellarFeedback(const Config& config) : rng(config.seed + 1) {}
 
@@ -47,327 +75,473 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
     const double init_search_r =
         std::max(config.base_comoving_softening * 2.0, 1.0e-4);
 
-    struct GasNeighbor {
-        int idx;
-        double r2;
-        double weight;
-    };
-    std::vector<GasNeighbor> neighbors;
-    neighbors.reserve(target_ngb * 2);
+    // ========================================================================
+    // Pre-pass: Filter eligible stars so inactive sub-steps exit before
+    // allocating or touching gas buffers, and balance Pass 1 LBVH work
+    // ========================================================================
+    ws.active_stars.clear();
+    const int64_t num_stars = static_cast<int64_t>(stars.num_particles);
+    int any_sn_burst = 0;
+
+#pragma omp parallel reduction(| : any_sn_burst) if (num_stars >= 4096)
+    {
+        std::vector<ActiveStar> local_active;
+
+#pragma omp for schedule(static) nowait
+        for (int64_t s_idx = 0; s_idx < num_stars; ++s_idx) {
+            const size_t s = static_cast<size_t>(s_idx);
+            const double age_code = t - stars.birth_time[s];
+            if (age_code <= 0.0) continue;
+
+            const bool was_exploded = (stars.has_exploded[s] != 0);
+            const bool do_sn_burst = config.enable_sn_feedback &&
+                                     !was_exploded && (age_code >= t_sn_code);
+
+            // Evaluate cumulative Chabrier SSP mass loss (Leitner & Kravtsov
+            // 2011)
+            double dm_eject = 0.0;
+            bool do_mass_return = false;
+            if (config.enable_stellar_mass_return) {
+                const double age_myr = age_code * code_to_myr;
+                if (age_myr > config.stellar_mass_return_t0_myr) {
+                    double f_loss =
+                        config.stellar_mass_return_f0 *
+                        std::log((age_myr - config.stellar_mass_return_t0_myr) /
+                                     config.stellar_mass_return_lambda_myr +
+                                 1.0);
+                    f_loss = std::clamp(f_loss, 0.0,
+                                        config.stellar_mass_return_max_frac);
+
+                    const double m_init = stars.initial_mass[s];
+                    const double m_target = m_init * (1.0 - f_loss);
+                    if (stars.mass[s] > m_target) {
+                        const double candidate_dm = stars.mass[s] - m_target;
+                        const bool cadence_met =
+                            (candidate_dm >=
+                             config.stellar_mass_return_min_step_frac * m_init);
+                        if (do_sn_burst ||
+                            (stars.is_active[s] && cadence_met)) {
+                            dm_eject = candidate_dm;
+                            do_mass_return = true;
+                        }
+                    }
+                }
+            }
+
+            if (!do_sn_burst && !do_mass_return) continue;
+
+            local_active.push_back(
+                {s, dm_eject, static_cast<uint8_t>(do_mass_return ? 1 : 0),
+                 static_cast<uint8_t>(do_sn_burst ? 1 : 0),
+                 static_cast<uint8_t>(was_exploded ? 1 : 0)});
+            if (do_sn_burst) {
+                any_sn_burst = 1;
+            }
+        }
+
+        if (!local_active.empty()) {
+#pragma omp critical
+            {
+                ws.active_stars.insert(ws.active_stars.end(),
+                                       local_active.begin(),
+                                       local_active.end());
+            }
+        }
+    }
+
+    if (ws.active_stars.empty()) {
+        return 0;
+    }
+
+    uint64_t step_seed = 0;
+    if (any_sn_burst != 0) {
+        const uint64_t seed_hi = static_cast<uint64_t>(rng());
+        const uint64_t seed_lo = static_cast<uint64_t>(rng());
+        step_seed = (seed_hi << 32) ^ seed_lo;
+    }
+
+    const int64_t num_active = static_cast<int64_t>(ws.active_stars.size());
+    ws.prepare(gas.num_particles, ws.active_stars.size() * target_ngb);
 
     size_t total_heated = 0;
     double step_sn_energy = 0.0;
     double step_ke_returned = 0.0;
 
-    // Serial loop keeps RNG deterministic and prevents race conditions when
-    // neighboring stars deposit onto overlapping gas particles
-    for (size_t s = 0; s < stars.num_particles; ++s) {
-        const double age_code = t - stars.birth_time[s];
-        if (age_code <= 0.0) continue;
+// ========================================================================
+// Pass 1: Parallel LBVH gather & atomic accumulation of conserved deltas
+// (`gas` arrays remain strictly read-only throughout Pass 1)
+// ========================================================================
+#pragma omp parallel reduction(+ : total_heated, step_sn_energy, \
+                                   step_ke_returned) if (num_active > 1)
+    {
+        std::vector<GasNeighbor> neighbors;
+        neighbors.reserve(target_ngb * 2);
 
-        const bool was_exploded = (stars.has_exploded[s] != 0);
-        const bool do_sn_burst = config.enable_sn_feedback && !was_exploded &&
-                                 (age_code >= t_sn_code);
+        std::vector<int> local_touched;
+        local_touched.reserve(256);
 
-        // Evaluate cumulative Chabrier SSP mass loss (Leitner & Kravtsov 2011)
-        double dm_eject = 0.0;
-        bool do_mass_return = false;
-        if (config.enable_stellar_mass_return) {
-            const double age_myr = age_code * code_to_myr;
-            if (age_myr > config.stellar_mass_return_t0_myr) {
-                double f_loss =
-                    config.stellar_mass_return_f0 *
-                    std::log((age_myr - config.stellar_mass_return_t0_myr) /
-                                 config.stellar_mass_return_lambda_myr +
-                             1.0);
-                f_loss = std::clamp(f_loss, 0.0,
-                                    config.stellar_mass_return_max_frac);
+#pragma omp for schedule(dynamic, 16) nowait
+        for (int64_t a_idx = 0; a_idx < num_active; ++a_idx) {
+            const ActiveStar& item =
+                ws.active_stars[static_cast<size_t>(a_idx)];
+            const size_t s = item.idx;
+            const bool do_mass_return = (item.do_mass_return != 0);
+            const bool do_sn_burst = (item.do_sn_burst != 0);
+            const bool was_exploded = (item.was_exploded != 0);
+            const double dm_eject = item.dm_eject;
 
-                const double m_init = stars.initial_mass[s];
-                const double m_target = m_init * (1.0 - f_loss);
-                if (stars.mass[s] > m_target) {
-                    const double candidate_dm = stars.mass[s] - m_target;
-                    const bool cadence_met =
-                        (candidate_dm >=
-                         config.stellar_mass_return_min_step_frac * m_init);
-                    if (do_sn_burst || (stars.is_active[s] && cadence_met)) {
-                        dm_eject = candidate_dm;
-                        do_mass_return = true;
-                    }
-                }
-            }
-        }
+            const double sx = stars.pos_x[s];
+            const double sy = stars.pos_y[s];
+            const double sz = stars.pos_z[s];
 
-        if (!do_sn_burst && !do_mass_return) continue;
-
-        const double sx = stars.pos_x[s];
-        const double sy = stars.pos_y[s];
-        const double sz = stars.pos_z[s];
-
-        // Expanding-radius LBVH search to gather at least target_ngb neighbors
-        double r_search = init_search_r;
-        neighbors.clear();
-        while (true) {
+            // Expanding-radius LBVH search to gather at least target_ngb
+            // neighbors
+            double r_search = init_search_r;
             neighbors.clear();
-            const double search_sq = r_search * r_search;
-            LBVH::traverse(gas.bvh_nodes.data(), gas.pos_x.data(),
-                           gas.pos_y.data(), gas.pos_z.data(), sx, sy, sz,
-                           search_sq, config.domain_size,
-                           [&](int j, double /*dx*/, double /*dy*/,
-                               double /*dz*/, double r2) {
-                               if (r2 <= search_sq) {
-                                   neighbors.push_back({j, r2, 0.0});
-                               }
-                           });
+            while (true) {
+                neighbors.clear();
+                const double search_sq = r_search * r_search;
+                LBVH::traverse(gas.bvh_nodes.data(), gas.pos_x.data(),
+                               gas.pos_y.data(), gas.pos_z.data(), sx, sy, sz,
+                               search_sq, config.domain_size,
+                               [&](int j, double /*dx*/, double /*dy*/,
+                                   double /*dz*/, double r2) {
+                                   if (r2 <= search_sq) {
+                                       neighbors.push_back({j, r2, 0.0});
+                                   }
+                               });
 
-            if (neighbors.size() >= target_ngb || r_search >= max_search_r) {
-                break;
-            }
-            r_search = std::min(r_search * 2.0, max_search_r);
-        }
-
-        if (neighbors.empty()) continue;
-
-        // Keep only the target_ngb closest gas particles
-        if (neighbors.size() > target_ngb) {
-            std::nth_element(
-                neighbors.begin(), neighbors.begin() + target_ngb,
-                neighbors.end(),
-                [](const GasNeighbor& lhs, const GasNeighbor& rhs) {
-                    return lhs.r2 < rhs.r2;
-                });
-            neighbors.resize(target_ngb);
-        }
-
-        // Compute normalized cubic-spline kernel weights (1h support -> 1.05x
-        // max radius ensures outermost gathered neighbor gets non-zero weight)
-        double max_r2 = 0.0;
-        for (const auto& nb : neighbors) {
-            max_r2 = std::max(max_r2, nb.r2);
-        }
-        const double h_kern = std::max(1.05 * std::sqrt(max_r2), 1.0e-12);
-
-        double sum_w = 0.0;
-        for (auto& nb : neighbors) {
-            double W = 0.0;
-            Kernels::cubic_spline_value(std::sqrt(nb.r2), h_kern, W);
-            nb.weight = W;
-            sum_w += W;
-        }
-        if (sum_w > 0.0) {
-            const double inv_sum_w = 1.0 / sum_w;
-            for (auto& nb : neighbors) {
-                nb.weight *= inv_sum_w;
-            }
-        } else {
-            const double flat_w = 1.0 / static_cast<double>(neighbors.size());
-            for (auto& nb : neighbors) {
-                nb.weight = flat_w;
-            }
-        }
-
-        // ====================================================================
-        // Conserved Mass, Momentum, Kinetic-Thermalization & Metals
-        // ====================================================================
-        const double z_star = std::clamp(stars.metal_frac[s], 0.0, 1.0);
-        double dm_z_total = 0.0;
-
-        if (do_mass_return) {
-            // Pre-existing stellar envelope metals returned with ejecta
-            dm_z_total += z_star * dm_eject;
-
-            // Newly synthesized post-SNII AGB / Type Ia metals
-            if (was_exploded && config.agb_metal_yield > 0.0) {
-                dm_z_total +=
-                    config.agb_metal_yield * dm_eject * (1.0 - z_star);
-            }
-            
-            // Cap returned wind/envelope ejecta metallicity to Z <= 1
-            dm_z_total = std::min(dm_z_total, dm_eject);
-        }
-
-        // Newly synthesized prompt SNII metals (fires once at sn_delay_myr)
-        if (do_sn_burst && config.sn_metal_yield > 0.0) {
-            dm_z_total +=
-                config.sn_metal_yield * stars.initial_mass[s] * (1.0 - z_star);
-        }
-
-        if (do_mass_return) {
-            const double svx = stars.vel_x[s];
-            const double svy = stars.vel_y[s];
-            const double svz = stars.vel_z[s];
-            const double sv_sq = svx * svx + svy * svy + svz * svz;
-
-            stars.mass[s] -= dm_eject;
-            step_ke_returned += 0.5 * dm_eject * sv_sq;
-
-            for (const auto& nb : neighbors) {
-                const int j = nb.idx;
-                const double dm_j = nb.weight * dm_eject;
-                if (dm_j <= 0.0) continue;
-
-                const double m_old = gas.mass[j];
-                const double m_new = m_old + dm_j;
-                const double inv_m_new = 1.0 / m_new;
-                const double reduced_m = (m_old * dm_j) * inv_m_new;
-
-                // Metallicity update (exact metal mass conservation)
-                const double dm_z_j = nb.weight * dm_z_total;
-                gas.metal_frac[j] = std::clamp(
-                    (m_old * gas.metal_frac[j] + dm_z_j) * inv_m_new, 0.0, 1.0);
-
-                // Scale density proportionally so V_j = m_j / rho_j stays
-                //    invariant until the next DensitySolver pass
-                const double rho_new = gas.rho[j] * (m_new / m_old);
-                gas.rho[j] = rho_new;
-                gas.mass[j] = m_new;
-
-                const double p_eos =
-                    Thermodynamics::get_eos_pressure_code(rho_new, a, config);
-
-                // Active / current state momentum & shock-thermalization
-                {
-                    const double dvx = svx - gas.vel_x[j];
-                    const double dvy = svy - gas.vel_y[j];
-                    const double dvz = svz - gas.vel_z[j];
-                    const double e_rel_therm =
-                        0.5 * reduced_m * (dvx * dvx + dvy * dvy + dvz * dvz);
-
-                    const double vx_new =
-                        (m_old * gas.vel_x[j] + dm_j * svx) * inv_m_new;
-                    const double vy_new =
-                        (m_old * gas.vel_y[j] + dm_j * svy) * inv_m_new;
-                    const double vz_new =
-                        (m_old * gas.vel_z[j] + dm_j * svz) * inv_m_new;
-
-                    double u_new = (m_old * gas.u[j] + e_rel_therm) * inv_m_new;
-                    if (u_new < u_floor) {
-                        gas.budget.floor_injection += (u_floor - u_new) * m_new;
-                        u_new = u_floor;
-                    }
-
-                    gas.vel_x[j] = vx_new;
-                    gas.vel_y[j] = vy_new;
-                    gas.vel_z[j] = vz_new;
-                    gas.u[j] = u_new;
-                    gas.total_energy[j] =
-                        u_new + 0.5 * (vx_new * vx_new + vy_new * vy_new +
-                                       vz_new * vz_new);
-
-                    gas.entropy[j] = gamma_minus_1 * u_new /
-                                     std::pow(rho_new, gamma_minus_1);
-                    gas.pressure[j] =
-                        std::max(gamma_minus_1 * rho_new * u_new, p_eos);
-
-                    const double c_s_new =
-                        std::sqrt(config.gamma * gas.pressure[j] / rho_new);
-                    gas.v_sig_max[j] =
-                        std::max(gas.v_sig_max[j], 2.0 * c_s_new);
+                if (neighbors.size() >= target_ngb ||
+                    r_search >= max_search_r) {
+                    break;
                 }
+                r_search = std::min(r_search * 2.0, max_search_r);
+            }
 
-                // Sleeping particle snapshot sync & wake-up flag
-                if (config.individual_particle_timesteps && !gas.is_active[j]) {
-                    const double s_dvx = svx - gas.snap_vel_x[j];
-                    const double s_dvy = svy - gas.snap_vel_y[j];
-                    const double s_dvz = svz - gas.snap_vel_z[j];
-                    const double s_e_rel =
-                        0.5 * reduced_m *
-                        (s_dvx * s_dvx + s_dvy * s_dvy + s_dvz * s_dvz);
+            if (neighbors.empty()) continue;
 
-                    const double svx_new =
-                        (m_old * gas.snap_vel_x[j] + dm_j * svx) * inv_m_new;
-                    const double svy_new =
-                        (m_old * gas.snap_vel_y[j] + dm_j * svy) * inv_m_new;
-                    const double svz_new =
-                        (m_old * gas.snap_vel_z[j] + dm_j * svz) * inv_m_new;
+            if (neighbors.size() > target_ngb) {
+                std::nth_element(
+                    neighbors.begin(), neighbors.begin() + target_ngb,
+                    neighbors.end(),
+                    [](const GasNeighbor& lhs, const GasNeighbor& rhs) {
+                        return lhs.r2 < rhs.r2;
+                    });
+                neighbors.resize(target_ngb);
+            }
 
-                    const double su_new = std::max(
-                        (m_old * gas.snap_u[j] + s_e_rel) * inv_m_new, u_floor);
+            double max_r2 = 0.0;
+            for (const auto& nb : neighbors) {
+                max_r2 = std::max(max_r2, nb.r2);
+            }
+            const double h_kern = std::max(1.05 * std::sqrt(max_r2), 1.0e-12);
 
-                    gas.snap_vel_x[j] = svx_new;
-                    gas.snap_vel_y[j] = svy_new;
-                    gas.snap_vel_z[j] = svz_new;
-                    gas.snap_u[j] = su_new;
-                    gas.snap_total_energy[j] =
-                        su_new + 0.5 * (svx_new * svx_new + svy_new * svy_new +
-                                        svz_new * svz_new);
-                    gas.snap_entropy[j] = gamma_minus_1 * su_new /
-                                          std::pow(rho_new, gamma_minus_1);
-                    gas.snap_pressure[j] =
-                        std::max(gamma_minus_1 * rho_new * su_new, p_eos);
-                    gas.needs_wakeup[j] = 1;
+            double sum_w = 0.0;
+            for (auto& nb : neighbors) {
+                double W = 0.0;
+                Kernels::cubic_spline_value(std::sqrt(nb.r2), h_kern, W);
+                nb.weight = W;
+                sum_w += W;
+            }
+            if (sum_w > 0.0) {
+                const double inv_sum_w = 1.0 / sum_w;
+                for (auto& nb : neighbors) {
+                    nb.weight *= inv_sum_w;
+                }
+            } else {
+                const double flat_w =
+                    1.0 / static_cast<double>(neighbors.size());
+                for (auto& nb : neighbors) {
+                    nb.weight = flat_w;
                 }
             }
-        } else if (dm_z_total > 0.0) {
-            // Pure SNII metal enrichment when enable_stellar_mass_return ==
-            // false
-            for (const auto& nb : neighbors) {
-                const int j = nb.idx;
-                const double dm_z_j = nb.weight * dm_z_total;
-                gas.metal_frac[j] = std::clamp(
-                    gas.metal_frac[j] + dm_z_j / gas.mass[j], 0.0, 1.0);
-            }
-        }
 
-        // ====================================================================
-        // Stochastic Thermal SNII Feedback (Dalla Vecchia & Schaye 2012)
-        // ====================================================================
-        if (do_sn_burst) {
-            stars.has_exploded[s] = 1;
+            // Metal budget (recycled envelope + AGB/SNIa + prompt SNII)
+            const double z_star = std::clamp(stars.metal_frac[s], 0.0, 1.0);
+            double dm_z_total = 0.0;
 
-            double m_ngb_code = 0.0;
-            for (const auto& nb : neighbors) {
-                m_ngb_code += gas.mass[nb.idx];
-            }
-            if (m_ngb_code <= 0.0) continue;
+            if (do_mass_return) {
+                dm_z_total += z_star * dm_eject;
 
-            double p = (config.sn_f_th * eps_sn_cgs * stars.initial_mass[s]) /
-                       (delta_u_phys * m_ngb_code);
+                if (was_exploded && config.agb_metal_yield > 0.0) {
+                    dm_z_total +=
+                        config.agb_metal_yield * dm_eject * (1.0 - z_star);
+                }
 
-            double actual_delta_u = delta_u_code;
-            if (p > 1.0) {
-                actual_delta_u *= p;
-                p = 1.0;
+                dm_z_total = std::min(dm_z_total, dm_eject);
             }
 
-            for (const auto& nb : neighbors) {
-                if (p >= 1.0 || uniform_dist(rng) < p) {
+            if (do_sn_burst && config.sn_metal_yield > 0.0) {
+                dm_z_total += config.sn_metal_yield * stars.initial_mass[s] *
+                              (1.0 - z_star);
+            }
+
+            // Stage relative-frame mass, momentum, KE, and metal deltas
+            if (do_mass_return) {
+                const double svx = stars.vel_x[s];
+                const double svy = stars.vel_y[s];
+                const double svz = stars.vel_z[s];
+                const double sv_sq = svx * svx + svy * svy + svz * svz;
+
+                stars.mass[s] -= dm_eject;
+                step_ke_returned += 0.5 * dm_eject * sv_sq;
+
+                for (const auto& nb : neighbors) {
                     const int j = nb.idx;
+                    const size_t ju = static_cast<size_t>(j);
+                    const double dm_j = nb.weight * dm_eject;
+                    const double dm_z_j = nb.weight * dm_z_total;
+                    if (dm_j <= 0.0 && dm_z_j <= 0.0) continue;
 
-                    gas.u[j] += actual_delta_u;
-                    gas.total_energy[j] += actual_delta_u;
+                    if (dm_j > 0.0) {
+                        const double dvx = svx - gas.vel_x[j];
+                        const double dvy = svy - gas.vel_y[j];
+                        const double dvz = svz - gas.vel_z[j];
+                        const double dpx = dm_j * dvx;
+                        const double dpy = dm_j * dvy;
+                        const double dpz = dm_j * dvz;
+                        const double dk =
+                            0.5 * dm_j * (dvx * dvx + dvy * dvy + dvz * dvz);
 
-                    gas.entropy[j] = gamma_minus_1 * gas.u[j] /
-                                     std::pow(gas.rho[j], gamma_minus_1);
-                    const double p_eos = Thermodynamics::get_eos_pressure_code(
-                        gas.rho[j], a, config);
-                    gas.pressure[j] =
-                        std::max(gamma_minus_1 * gas.rho[j] * gas.u[j], p_eos);
-
-                    const double c_s_new =
-                        std::sqrt(config.gamma * gas.pressure[j] / gas.rho[j]);
-                    gas.v_sig_max[j] =
-                        std::max(gas.v_sig_max[j], 2.0 * c_s_new);
-
-                    if (config.individual_particle_timesteps &&
-                        !gas.is_active[j]) {
-                        gas.snap_u[j] += actual_delta_u;
-                        gas.snap_total_energy[j] += actual_delta_u;
-                        gas.snap_entropy[j] =
-                            gamma_minus_1 * gas.snap_u[j] /
-                            std::pow(gas.rho[j], gamma_minus_1);
-                        gas.snap_pressure[j] = std::max(
-                            gamma_minus_1 * gas.rho[j] * gas.snap_u[j], p_eos);
-                        gas.needs_wakeup[j] = 1;
+#pragma omp atomic
+                        ws.deltas[ju].dm += dm_j;
+#pragma omp atomic
+                        ws.deltas[ju].dp_x += dpx;
+#pragma omp atomic
+                        ws.deltas[ju].dp_y += dpy;
+#pragma omp atomic
+                        ws.deltas[ju].dp_z += dpz;
+#pragma omp atomic
+                        ws.deltas[ju].dk_rel += dk;
                     }
 
-                    step_sn_energy += gas.mass[j] * actual_delta_u;
-                    total_heated++;
+                    if (dm_z_j > 0.0) {
+#pragma omp atomic
+                        ws.deltas[ju].dm_z += dm_z_j;
+                    }
+
+                    if (ws.touched[ju].v.exchange(
+                            1, std::memory_order_relaxed) == 0) {
+                        local_touched.push_back(j);
+                    }
                 }
+            } else if (dm_z_total > 0.0) {
+                for (const auto& nb : neighbors) {
+                    const int j = nb.idx;
+                    const size_t ju = static_cast<size_t>(j);
+                    const double dm_z_j = nb.weight * dm_z_total;
+                    if (dm_z_j <= 0.0) continue;
+
+#pragma omp atomic
+                    ws.deltas[ju].dm_z += dm_z_j;
+
+                    if (ws.touched[ju].v.exchange(
+                            1, std::memory_order_relaxed) == 0) {
+                        local_touched.push_back(j);
+                    }
+                }
+            }
+
+            // Stage stochastic SNII conserved thermal energy deltas
+            if (do_sn_burst) {
+                stars.has_exploded[s] = 1;
+
+                double m_ngb_code = 0.0;
+                for (const auto& nb : neighbors) {
+                    m_ngb_code += gas.mass[nb.idx] +
+                                  (do_mass_return ? nb.weight * dm_eject : 0.0);
+                }
+
+                if (m_ngb_code > 0.0) {
+                    double p =
+                        (config.sn_f_th * eps_sn_cgs * stars.initial_mass[s]) /
+                        (delta_u_phys * m_ngb_code);
+
+                    double actual_delta_u = delta_u_code;
+                    if (p > 1.0) {
+                        actual_delta_u *= p;
+                        p = 1.0;
+                    }
+
+                    uint64_t seed_in = step_seed ^ static_cast<uint64_t>(s);
+                    uint64_t rng_state = splitmix64_next(seed_in);
+
+                    for (const auto& nb : neighbors) {
+                        if (p >= 1.0 || uniform01(rng_state) < p) {
+                            const int j = nb.idx;
+                            const size_t ju = static_cast<size_t>(j);
+                            const double m_j_post =
+                                gas.mass[j] +
+                                (do_mass_return ? nb.weight * dm_eject : 0.0);
+                            const double dE_sn = m_j_post * actual_delta_u;
+
+                            if (dE_sn > 0.0) {
+#pragma omp atomic
+                                ws.deltas[ju].dE_sn += dE_sn;
+
+                                if (ws.touched[ju].v.exchange(
+                                        1, std::memory_order_relaxed) == 0) {
+                                    local_touched.push_back(j);
+                                }
+
+                                step_sn_energy += dE_sn;
+                                total_heated++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!local_touched.empty()) {
+#pragma omp critical
+            {
+                ws.touched_indices.insert(ws.touched_indices.end(),
+                                          local_touched.begin(),
+                                          local_touched.end());
             }
         }
     }
 
+    // ========================================================================
+    // Pass 2: Parallel state update over unique touched gas particles
+    // ========================================================================
+    double step_floor_injection = 0.0;
+    const int64_t num_touched = static_cast<int64_t>(ws.touched_indices.size());
+
+#pragma omp parallel for schedule(static) \
+    reduction(+ : step_floor_injection) if (num_touched >= 64)
+    for (int64_t idx = 0; idx < num_touched; ++idx) {
+        const int j = ws.touched_indices[static_cast<size_t>(idx)];
+        const size_t ju = static_cast<size_t>(j);
+        const GasDelta d = ws.deltas[ju];
+
+        // Clear workspace slot immediately while cache line is hot
+        ws.deltas[ju] = GasDelta{};
+        ws.touched[ju].v.store(0, std::memory_order_relaxed);
+
+        const double m_old = gas.mass[j];
+        const double m_new = m_old + d.dm;
+        if (m_new <= 0.0) continue;
+        const double inv_m_new = 1.0 / m_new;
+
+        if (d.dm > 0.0 || d.dm_z > 0.0) {
+            gas.metal_frac[j] = std::clamp(
+                (m_old * gas.metal_frac[j] + d.dm_z) * inv_m_new, 0.0, 1.0);
+        }
+
+        if (d.dm <= 0.0 && d.dE_sn <= 0.0) {
+            continue;
+        }
+
+        const double v0x = gas.vel_x[j];
+        const double v0y = gas.vel_y[j];
+        const double v0z = gas.vel_z[j];
+
+        double rho_new = gas.rho[j];
+        if (d.dm > 0.0) {
+            rho_new *= (m_new / m_old);
+            gas.rho[j] = rho_new;
+            gas.mass[j] = m_new;
+        }
+
+        const double inv_rho_gm1 = 1.0 / std::pow(rho_new, gamma_minus_1);
+        const double p_eos =
+            Thermodynamics::get_eos_pressure_code(rho_new, a, config);
+        const double du_sn = d.dE_sn * inv_m_new;
+
+        if (d.dm > 0.0) {
+            const double dp_sq =
+                d.dp_x * d.dp_x + d.dp_y * d.dp_y + d.dp_z * d.dp_z;
+            const double e_rel_therm =
+                std::max(0.0, d.dk_rel - 0.5 * dp_sq * inv_m_new);
+
+            const double vx_new = v0x + d.dp_x * inv_m_new;
+            const double vy_new = v0y + d.dp_y * inv_m_new;
+            const double vz_new = v0z + d.dp_z * inv_m_new;
+
+            double u_new = (m_old * gas.u[j] + e_rel_therm) * inv_m_new;
+            if (u_new < u_floor) {
+                step_floor_injection += (u_floor - u_new) * m_new;
+                u_new = u_floor;
+            }
+            u_new += du_sn;
+
+            gas.vel_x[j] = vx_new;
+            gas.vel_y[j] = vy_new;
+            gas.vel_z[j] = vz_new;
+            gas.u[j] = u_new;
+            gas.total_energy[j] =
+                u_new +
+                0.5 * (vx_new * vx_new + vy_new * vy_new + vz_new * vz_new);
+        } else {
+            gas.u[j] += du_sn;
+            gas.total_energy[j] += du_sn;
+        }
+
+        const double u_curr = gas.u[j];
+        gas.entropy[j] = gamma_minus_1 * u_curr * inv_rho_gm1;
+        gas.pressure[j] = std::max(gamma_minus_1 * rho_new * u_curr, p_eos);
+
+        const double c_s_new =
+            std::sqrt(config.gamma * gas.pressure[j] / rho_new);
+        gas.v_sig_max[j] = std::max(gas.v_sig_max[j], 2.0 * c_s_new);
+
+        // Sleeping particle snapshot sync & wake-up flag
+        if (config.individual_particle_timesteps && !gas.is_active[j]) {
+            if (d.dm > 0.0) {
+                // Shift relative momentum & KE sums from v0 frame to snap_vel
+                // frame
+                const double wx = v0x - gas.snap_vel_x[j];
+                const double wy = v0y - gas.snap_vel_y[j];
+                const double wz = v0z - gas.snap_vel_z[j];
+
+                const double sdp_x = d.dp_x + d.dm * wx;
+                const double sdp_y = d.dp_y + d.dm * wy;
+                const double sdp_z = d.dp_z + d.dm * wz;
+                const double sdp_sq =
+                    sdp_x * sdp_x + sdp_y * sdp_y + sdp_z * sdp_z;
+
+                const double sdk_rel =
+                    d.dk_rel + (d.dp_x * wx + d.dp_y * wy + d.dp_z * wz) +
+                    0.5 * d.dm * (wx * wx + wy * wy + wz * wz);
+                const double s_e_rel =
+                    std::max(0.0, sdk_rel - 0.5 * sdp_sq * inv_m_new);
+
+                const double svx_new = gas.snap_vel_x[j] + sdp_x * inv_m_new;
+                const double svy_new = gas.snap_vel_y[j] + sdp_y * inv_m_new;
+                const double svz_new = gas.snap_vel_z[j] + sdp_z * inv_m_new;
+
+                const double su_new =
+                    std::max((m_old * gas.snap_u[j] + s_e_rel) * inv_m_new,
+                             u_floor) +
+                    du_sn;
+
+                gas.snap_vel_x[j] = svx_new;
+                gas.snap_vel_y[j] = svy_new;
+                gas.snap_vel_z[j] = svz_new;
+                gas.snap_u[j] = su_new;
+                gas.snap_total_energy[j] =
+                    su_new + 0.5 * (svx_new * svx_new + svy_new * svy_new +
+                                    svz_new * svz_new);
+                gas.snap_entropy[j] = gamma_minus_1 * su_new * inv_rho_gm1;
+                gas.snap_pressure[j] =
+                    std::max(gamma_minus_1 * rho_new * su_new, p_eos);
+            } else {
+                gas.snap_u[j] += du_sn;
+                gas.snap_total_energy[j] += du_sn;
+                gas.snap_entropy[j] =
+                    gamma_minus_1 * gas.snap_u[j] * inv_rho_gm1;
+                gas.snap_pressure[j] =
+                    std::max(gamma_minus_1 * rho_new * gas.snap_u[j], p_eos);
+            }
+            gas.needs_wakeup[j] = 1;
+        }
+    }
+
+    if (step_floor_injection > 0.0) {
+        gas.budget.floor_injection += step_floor_injection;
+    }
     if (step_ke_returned > 0.0) {
         stars.budget.sf_ke_transfer -= step_ke_returned;
         gas.budget.sf_ke_transfer += step_ke_returned;
