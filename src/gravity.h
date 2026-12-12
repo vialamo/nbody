@@ -23,7 +23,8 @@ class GravitySolver {
     double *t_px = nullptr, *t_py = nullptr, *t_pz = nullptr, *t_m = nullptr;
     double *u_ax = nullptr, *u_ay = nullptr, *u_az = nullptr;
     int *u_orig_idx = nullptr, *t_orig_idx = nullptr, *u_sorted_idx = nullptr;
-    uint8_t *u_type = nullptr, *t_type = nullptr, *t_is_active = nullptr;
+    uint8_t *u_type = nullptr, *t_type = nullptr, *u_is_active = nullptr,
+            *t_is_active = nullptr;
     uint64_t* u_morton = nullptr;
     BVHNode* u_bvh = nullptr;
 
@@ -33,7 +34,7 @@ class GravitySolver {
     double* u_xi = nullptr;
 
     // Arrays requiring CPU interaction
-    std::vector<uint8_t> u_is_active;
+    std::vector<uint8_t> h_is_active;
     std::vector<int> u_active_indices;
 
     LBVH::Workspace lbvh_ws;
@@ -80,5 +81,5 @@ class GravitySolver {
                         const StarParticleSystem& stars,
                         const Config& config) const;
 
-    double softening_length;
+    double softening_length = 0.0;
 };

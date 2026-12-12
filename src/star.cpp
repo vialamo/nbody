@@ -24,6 +24,12 @@ void StarParticleSystem::add_particle(double px, double py, double pz,
     has_exploded.push_back(0);
 }
 
+void StarParticleSystem::sort_spatially(const Vec3& domain_size) {
+    if (compute_morton_order(domain_size)) {
+        sort_arrays(sorted_indices);
+    }
+}
+
 void StarParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     if (num_particles == 0) return;
 
@@ -36,22 +42,6 @@ void StarParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
 
     // Integers & flags
     permute_array(has_exploded, scratch_uint8, sorted_indices);
-}
-
-void StarParticleSystem::build_lbvh(const Config& config) {
-    if (num_particles == 0) return;
-
-    // Generate Morton codes
-    LBVH::compute_morton_and_sort_indices(num_particles, config.domain_size,
-                                          pos_x, pos_y, pos_z, morton_codes,
-                                          sorted_indices);
-
-    // Shuffle the DM arrays
-    sort_arrays(sorted_indices);
-
-    // Build topology (Passing nullptr for 'h' since DM doesn't use it)
-    LBVH::build_topology_and_aggregate(num_particles, pos_x, pos_y, pos_z, mass,
-                                       nullptr, morton_codes, bvh_nodes);
 }
 
 void StarParticleSystem::sync_and_activate(uint64_t ti_dt,

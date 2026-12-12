@@ -102,8 +102,6 @@ TEST_CASE("Short-range gravity calculates Newtonian and P3M forces",
     SECTION("Pure Newtonian PP Force (use_PM = false)") {
         config.use_pm = false;
         config.cutoff_radius_squared = std::numeric_limits<double>::infinity();
-
-        state.dm.build_lbvh(config);
         
         state.gravity.add_pp_accel(state.dm, state.gas, state.stars, 1.0, config, dummy_diag);
         state.gravity.map_results(state.dm, state.gas, state.stars, dummy_diag);
@@ -125,8 +123,6 @@ TEST_CASE("Short-range gravity calculates Newtonian and P3M forces",
         config.use_pm = true;
         config.cutoff_radius = 0.15;
         config.cutoff_radius_squared = 0.0225;
-
-        state.dm.build_lbvh(config);
         
         // Reset accelerations to 0 before computing
         std::fill(state.dm.acc_x.begin(), state.dm.acc_x.end(), 0.0);

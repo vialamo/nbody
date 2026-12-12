@@ -1,5 +1,4 @@
 #pragma once
-#include <algorithm>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -15,9 +14,6 @@ inline double periodic_displacement(double dx, double domain_size) {
     dx = (dx < -half_domain) ? dx + domain_size : dx;
     return dx;
 }
-#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
-#pragma omp end declare target
-#endif
 
 // Expands a 21-bit integer into 64 bits by inserting 2 zeros after each bit
 inline uint64_t splitBy3(uint32_t a) {
@@ -35,9 +31,6 @@ inline uint64_t morton3D(uint32_t x, uint32_t y, uint32_t z) {
     return (splitBy3(x) | (splitBy3(y) << 1) | (splitBy3(z) << 2));
 }
 
-#if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
-#pragma omp declare target
-#endif
 inline double min_periodic_dist_sq(double p, double min_b, double max_b,
                                    double domain) {
     // Standard distance to AABB
@@ -62,7 +55,9 @@ inline double min_periodic_dist_sq(double p, double min_b, double max_b,
     else if (p_wrapped_right > max_b)
         d_wrapped_right = p_wrapped_right - max_b;
 
-    double min_d = std::min(d, std::min(d_wrapped_left, d_wrapped_right));
+    double min_d =
+        (d_wrapped_left < d_wrapped_right) ? d_wrapped_left : d_wrapped_right;
+    if (d < min_d) min_d = d;
     return min_d * min_d;
 }
 #if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)

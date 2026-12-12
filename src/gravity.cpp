@@ -2,6 +2,8 @@
 
 #include "gravity.h"
 
+#include <omp.h>
+
 #include <chrono>
 #include <cmath>
 
@@ -9,41 +11,140 @@
 #include "kernels.h"
 #include "math_utils.h"
 #include "state.h"
+#include "utils.h"
 
 namespace {
-// Floor for squared distances to prevent 1/r singularities
-constexpr double MIN_R2_EPSILON = 1e-24;
-
-template <typename T>
-T* alloc_buf(size_t n) {
-#ifdef USE_GPU
-    return static_cast<T*>(
-        omp_target_alloc(n * sizeof(T), omp_get_default_device()));
-#else
-    return new T[n];
-#endif
-}
-
-template <typename T>
-void free_buf(T*& ptr) {
-    if (!ptr) return;
-#ifdef USE_GPU
-    omp_target_free(ptr, omp_get_default_device());
-#else
-    delete[] ptr;
-#endif
-    ptr = nullptr;
-}
 
 #ifdef USE_GPU
 #pragma omp declare target
 #endif
+
+// Floor for squared distances to prevent 1/r singularities
+constexpr double MIN_R2_EPSILON = 1e-24;
+
 inline double compute_pm_taper(double r, double inv_two_r_s,
                                double taper_coeff) {
     double r_scaled = r * inv_two_r_s;
     return std::erfc(r_scaled) +
            (r * taper_coeff) * std::exp(-r_scaled * r_scaled);
 }
+
+struct SplineDensityAccumulator {
+    double h;
+    double search_sq;
+    double number_density = 0.0;
+    double dn_dh = 0.0;
+
+    inline void operator()(int /*j*/, double /*dx*/, double /*dy*/,
+                           double /*dz*/, double r2) {
+        if (r2 < search_sq) {
+            double r = std::sqrt(r2);
+            double W = 0.0;
+            double dWdh = 0.0;
+            Kernels::cubic_spline(r, h, W, dWdh);
+            number_density += W;
+            dn_dh += dWdh;
+        }
+    }
+};
+
+struct XiAccumulator {
+    const double* loc_m;
+    double eps_i;
+    double eps_sq;
+    double inv_two_r_s;
+    bool use_pm;
+    double sum_dphi_dh = 0.0;
+
+    inline void operator()(int j, double /*dx*/, double /*dy*/, double /*dz*/,
+                           double r2) {
+        if (r2 > 0.0 && r2 < eps_sq) {
+            double r = std::sqrt(r2 + MIN_R2_EPSILON);
+            double term = loc_m[j] * Kernels::gravity_dphi_dh(r, eps_i);
+            if (use_pm) {
+                term *= std::erfc(r * inv_two_r_s);
+            }
+            sum_dphi_dh += term;
+        }
+    }
+};
+
+struct GravityForceVisitor {
+    const double* loc_m;
+    const double* loc_eps;
+    const double* loc_xi;
+    const uint8_t* loc_type;
+    double G;
+    double epsilon;
+    double search_sq;
+    double inv_two_r_s;
+    double taper_coeff;
+    double eps_i;
+    double m_i;
+    double xi_i;
+    uint8_t type_i;
+    bool use_pm;
+    bool use_adaptive;
+
+    double ax = 0.0;
+    double ay = 0.0;
+    double az = 0.0;
+
+    inline void eval_leaf(int j, double dx, double dy, double dz, double r2) {
+        if (r2 >= search_sq) return;
+
+        double r = std::sqrt(r2 + MIN_R2_EPSILON);
+        double m_j = loc_m[j];
+        double eps_j = loc_eps[j];
+
+        double dphi_dr = use_adaptive
+                             ? 0.5 * (Kernels::gravity_derivatives(r, eps_i) +
+                                      Kernels::gravity_derivatives(r, eps_j))
+                             : Kernels::gravity_derivatives(r, epsilon);
+
+        double force_mag_over_r = G * dphi_dr / r;
+        if (use_pm) {
+            force_mag_over_r *= compute_pm_taper(r, inv_two_r_s, taper_coeff);
+        }
+
+        ax += force_mag_over_r * m_j * dx;
+        ay += force_mag_over_r * m_j * dy;
+        az += force_mag_over_r * m_j * dz;
+
+        if (use_adaptive && type_i == loc_type[j]) {
+            double xi_j = loc_xi[j];
+            if (xi_i != 0.0 || xi_j != 0.0) {
+                double dW_dr_i = (xi_i != 0.0)
+                                     ? Kernels::cubic_spline_gradient(r, eps_i)
+                                     : 0.0;
+                double dW_dr_j = (xi_j != 0.0)
+                                     ? Kernels::cubic_spline_gradient(r, eps_j)
+                                     : 0.0;
+
+                double corr_over_r =
+                    -0.5 * (G / m_i) *
+                    (m_i * xi_i * dW_dr_i + m_j * xi_j * dW_dr_j) / r;
+
+                ax += corr_over_r * dx;
+                ay += corr_over_r * dy;
+                az += corr_over_r * dz;
+            }
+        }
+    }
+
+    inline void eval_monopole(double node_mass, double dx, double dy, double dz,
+                              double r2) {
+        double r = std::sqrt(r2 + MIN_R2_EPSILON);
+        double force_mag_over_r = G / (r2 * r);
+        if (use_pm) {
+            force_mag_over_r *= compute_pm_taper(r, inv_two_r_s, taper_coeff);
+        }
+        ax += force_mag_over_r * node_mass * dx;
+        ay += force_mag_over_r * node_mass * dy;
+        az += force_mag_over_r * node_mass * dz;
+    }
+};
+
 #ifdef USE_GPU
 #pragma omp end declare target
 #endif
@@ -103,6 +204,7 @@ void GravitySolver::resize_buffers(size_t required_capacity) {
         free_buf(t_orig_idx);
         free_buf(u_type);
         free_buf(t_type);
+        free_buf(u_is_active);
         free_buf(t_is_active);
         free_buf(u_morton);
         free_buf(u_sorted_idx);
@@ -113,11 +215,6 @@ void GravitySolver::resize_buffers(size_t required_capacity) {
         free_buf(u_xi);
         free_buf(u_bvh);
 
-#ifdef USE_GPU
-        uint8_t* old_is_active = u_is_active.data();
-#pragma omp target exit data map(delete : old_is_active[0 : current_capacity])
-#endif
-
         current_capacity = 0;
         current_bvh_capacity = 0;
     }
@@ -125,10 +222,8 @@ void GravitySolver::resize_buffers(size_t required_capacity) {
     if (required_capacity == 0) return;
 
     // Allocate new buffers
-    u_is_active.resize(required_capacity);
 #ifdef USE_GPU
-    uint8_t* loc_is_act = u_is_active.data();
-#pragma omp target enter data map(alloc : loc_is_act[0 : required_capacity])
+    h_is_active.resize(required_capacity);
 #endif
 
     u_px = alloc_buf<double>(required_capacity);
@@ -146,6 +241,7 @@ void GravitySolver::resize_buffers(size_t required_capacity) {
     t_orig_idx = alloc_buf<int>(required_capacity);
     u_type = alloc_buf<uint8_t>(required_capacity);
     t_type = alloc_buf<uint8_t>(required_capacity);
+    u_is_active = alloc_buf<uint8_t>(required_capacity);
     t_is_active = alloc_buf<uint8_t>(required_capacity);
     u_morton = alloc_buf<uint64_t>(required_capacity);
     u_sorted_idx = alloc_buf<int>(required_capacity);
@@ -275,44 +371,44 @@ void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
 
         double h_low = 0.0;
         double h_high = 1e300;
-        double number_density = 0.0;
-        double dn_dh = 0.0;
+        double final_h = h_guess;
+        double final_n = 0.0;
+        double final_dn_dh = 0.0;
 
         for (int nr_iter = 0; nr_iter < max_iter; ++nr_iter) {
-            number_density = 0.0;
-            dn_dh = 0.0;
-            double search_sq = h_guess * h_guess;
+            const double search_sq = h_guess * h_guess;
 
-            LBVH::traverse(
-                loc_bvh, loc_u_px, loc_u_py, loc_u_pz, p1_x, p1_y, p1_z,
-                search_sq, domain_size,
-                [=, &number_density, &dn_dh](int j, double dx, double dy,
-                                             double dz, double r2) {
-                    if (r2 < search_sq) {
-                        double r = std::sqrt(r2);
-                        double W, dWdh;
-                        Kernels::cubic_spline(r, h_guess, W, dWdh);
-                        number_density += W;
-                        dn_dh += dWdh;
-                    }
-                });
+            const auto eval =
+                LBVH::traverse(loc_bvh, loc_u_px, loc_u_py, loc_u_pz, p1_x,
+                               p1_y, p1_z, search_sq, domain_size,
+                               SplineDensityAccumulator{h_guess, search_sq});
 
-            double h3 = h_guess * h_guess * h_guess;
-            double effective_neighbors =
-                sphere_volume_factor * h3 * number_density;
+            // Always commit a consistent (h, n, dn/dh) triplet together
+            final_h = h_guess;
+            final_n = eval.number_density;
+            final_dn_dh = eval.dn_dh;
 
+            const double h2 = h_guess * h_guess;
+            const double h3 = h2 * h_guess;
+            const double effective_neighbors =
+                sphere_volume_factor * h3 * final_n;
+
+            // Exit 1: Converged within neighbor tolerance
             if (std::abs(effective_neighbors - target_N) < tol) break;
+            // Exit 2: Clamped at min_h_cap (cannot shrink h further)
             if (h_guess <= min_h_cap && effective_neighbors > target_N) break;
+            // Exit 3: Clamped at max_h_cap (cannot grow h further)
             if (h_guess >= max_h_cap && effective_neighbors < target_N) break;
+            // Exit 4: Final iteration reached; keep the evaluated triplet
+            if (nr_iter + 1 == max_iter) break;
 
             if (effective_neighbors > target_N)
                 h_high = h_guess;
             else
                 h_low = h_guess;
 
-            double dN_enc_dh =
-                sphere_volume_factor *
-                (3.0 * h_guess * h_guess * number_density + h3 * dn_dh);
+            const double dN_enc_dh =
+                sphere_volume_factor * (3.0 * h2 * final_n + h3 * final_dn_dh);
             double h_new = h_guess;
 
             if (dN_enc_dh > 0.0) {
@@ -327,19 +423,21 @@ void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
             if (h_new > max_h_cap) h_new = max_h_cap;
             if (h_new < min_h_cap) h_new = min_h_cap;
 
-            if (nr_iter + 1 < max_iter) h_guess = h_new;
+            // Exit 5: Step saturated against cap or precision limit
+            if (h_new == h_guess) break;
+
+            h_guess = h_new;
         }
 
         double omega_val =
-            (number_density > 0.0)
-                ? (1.0 + (h_guess / (3.0 * number_density)) * dn_dh)
-                : 1.0;
+            (final_n > 0.0) ? (1.0 + (final_h / (3.0 * final_n)) * final_dn_dh)
+                            : 1.0;
         if (omega_val < omega_min) omega_val = omega_min;
         if (omega_val > omega_max) omega_val = omega_max;
 
         int orig = loc_u_orig_idx[i];
-        loc_dm_h[orig] = h_guess;
-        loc_dm_rho[orig] = loc_u_m[i] * number_density;
+        loc_dm_h[orig] = final_h;
+        loc_dm_rho[orig] = loc_u_m[i] * final_n;
         loc_dm_omega[orig] = omega_val;
     }
 
@@ -361,14 +459,14 @@ void GravitySolver::pack_species(size_t n, size_t offset, uint8_t type,
 
     double *loc_u_px = u_px, *loc_u_py = u_py, *loc_u_pz = u_pz, *loc_u_m = u_m;
     int* loc_u_orig_idx = u_orig_idx;
-    uint8_t *loc_u_type = u_type, *loc_u_is_active = u_is_active.data();
+    uint8_t *loc_u_type = u_type, *loc_u_is_active = u_is_active;
     double *loc_u_eps = u_eps, *loc_u_gradh_fac = u_gradh_fac;
 
     if (use_adaptive && h && rho && omega) {
 #ifdef USE_GPU
 #pragma omp target teams distribute parallel for is_device_ptr(            \
         loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type, \
-            loc_u_eps, loc_u_gradh_fac)                                    \
+            loc_u_is_active, loc_u_eps, loc_u_gradh_fac)                   \
     map(to : px[0 : n], py[0 : n], pz[0 : n], m[0 : n], is_active[0 : n],  \
             h[0 : n], rho[0 : n], omega[0 : n])
 #else
@@ -402,7 +500,7 @@ void GravitySolver::pack_species(size_t n, size_t offset, uint8_t type,
 #ifdef USE_GPU
 #pragma omp target teams distribute parallel for is_device_ptr(            \
         loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type, \
-            loc_u_eps, loc_u_gradh_fac)                                    \
+            loc_u_is_active, loc_u_eps, loc_u_gradh_fac)                   \
     map(to : px[0 : n], py[0 : n], pz[0 : n], m[0 : n], is_active[0 : n])
 #else
 #pragma omp parallel for schedule(static)
@@ -468,7 +566,7 @@ void GravitySolver::prepare_arrays(DMParticleSystem& dm, GasParticleSystem& gas,
     double *loc_u_px = u_px, *loc_u_py = u_py, *loc_u_pz = u_pz, *loc_u_m = u_m;
     double *loc_u_ax = u_ax, *loc_u_ay = u_ay, *loc_u_az = u_az;
     int *loc_u_orig_idx = u_orig_idx, *loc_u_sorted_idx = u_sorted_idx;
-    uint8_t *loc_u_type = u_type, *loc_u_is_active = u_is_active.data();
+    uint8_t *loc_u_type = u_type, *loc_u_is_active = u_is_active;
 
     double *loc_t_px = t_px, *loc_t_py = t_py, *loc_t_pz = t_pz, *loc_t_m = t_m;
     int* loc_t_orig_idx = t_orig_idx;
@@ -524,11 +622,11 @@ void GravitySolver::prepare_arrays(DMParticleSystem& dm, GasParticleSystem& gas,
 
 // Permute into temporary device arrays
 #ifdef USE_GPU
-#pragma omp target teams distribute parallel for is_device_ptr(                \
-        loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type,     \
-            loc_u_sorted_idx, loc_t_px, loc_t_py, loc_t_pz, loc_t_m,           \
-            loc_t_orig_idx, loc_t_type, loc_t_is_active, loc_u_eps, loc_t_eps, \
-            loc_u_gradh_fac, loc_t_gradh_fac)
+#pragma omp target teams distribute parallel for is_device_ptr(              \
+        loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type,   \
+            loc_u_is_active, loc_u_sorted_idx, loc_t_px, loc_t_py, loc_t_pz, \
+            loc_t_m, loc_t_orig_idx, loc_t_type, loc_t_is_active, loc_u_eps, \
+            loc_t_eps, loc_u_gradh_fac, loc_t_gradh_fac)
 #else
 #pragma omp parallel for schedule(static)
 #endif
@@ -549,9 +647,9 @@ void GravitySolver::prepare_arrays(DMParticleSystem& dm, GasParticleSystem& gas,
 #ifdef USE_GPU
 #pragma omp target teams distribute parallel for is_device_ptr(                \
         loc_u_px, loc_u_py, loc_u_pz, loc_u_m, loc_u_orig_idx, loc_u_type,     \
-            loc_t_px, loc_t_py, loc_t_pz, loc_t_m, loc_t_orig_idx, loc_t_type, \
-            loc_t_is_active, loc_u_eps, loc_t_eps, loc_u_gradh_fac,            \
-            loc_t_gradh_fac)
+            loc_u_is_active, loc_t_px, loc_t_py, loc_t_pz, loc_t_m,            \
+            loc_t_orig_idx, loc_t_type, loc_t_is_active, loc_u_eps, loc_t_eps, \
+            loc_u_gradh_fac, loc_t_gradh_fac)
 #else
 #pragma omp parallel for schedule(static)
 #endif
@@ -573,15 +671,21 @@ void GravitySolver::prepare_arrays(DMParticleSystem& dm, GasParticleSystem& gas,
                                        u_bvh);
 
 #ifdef USE_GPU
-    uint8_t* loc_u_is_active_end = u_is_active.data();
-#pragma omp target update from(loc_u_is_active_end[0 : n_total])
+    const uint8_t* host_active = u_is_active;
+    if (is_gpu_offload_active()) {
+        omp_target_memcpy(h_is_active.data(), u_is_active,
+                          n_total * sizeof(uint8_t), 0, 0,
+                          omp_get_initial_device(), omp_get_default_device());
+        host_active = h_is_active.data();
+    }
+#else
+    const uint8_t* host_active = u_is_active;
 #endif
 
-    // Rebuild the dense array sequentially to preserve Morton spatial
-    // locality
+    // Rebuild the dense array sequentially to preserve Morton spatial locality
     u_active_indices.clear();
     for (size_t i = 0; i < n_total; ++i) {
-        if (u_is_active[i]) u_active_indices.push_back(i);
+        if (host_active[i]) u_active_indices.push_back(i);
     }
 
     auto t_tree = std::chrono::high_resolution_clock::now();
@@ -603,6 +707,10 @@ void GravitySolver::map_results(DMParticleSystem& dm, GasParticleSystem& gas,
     size_t n_active = u_active_indices.size();
     if (n_active == 0) return;
 
+    const bool dm_has_active = (dm.get_num_active() > 0);
+    const bool gas_has_active = (gas.get_num_active() > 0);
+    const bool stars_has_active = (stars.get_num_active() > 0);
+    if (!dm_has_active && !gas_has_active && !stars_has_active) return;
     int* loc_active_idx = u_active_indices.data();
 
     auto start_return = std::chrono::high_resolution_clock::now();
@@ -610,17 +718,23 @@ void GravitySolver::map_results(DMParticleSystem& dm, GasParticleSystem& gas,
 #pragma omp target data map(to : loc_active_idx[0 : n_active])
 #endif
     {
-        unpack_species_accels(dm.num_particles, 0, dm.acc_x.data(),
-                              dm.acc_y.data(), dm.acc_z.data(), loc_active_idx,
-                              n_active);
+        if (dm_has_active) {
+            unpack_species_accels(dm.num_particles, 0, dm.acc_x.data(),
+                                  dm.acc_y.data(), dm.acc_z.data(),
+                                  loc_active_idx, n_active);
+        }
 
-        unpack_species_accels(gas.num_particles, 1, gas.acc_x.data(),
-                              gas.acc_y.data(), gas.acc_z.data(),
-                              loc_active_idx, n_active);
+        if (gas_has_active) {
+            unpack_species_accels(gas.num_particles, 1, gas.acc_x.data(),
+                                  gas.acc_y.data(), gas.acc_z.data(),
+                                  loc_active_idx, n_active);
+        }
 
-        unpack_species_accels(stars.num_particles, 2, stars.acc_x.data(),
-                              stars.acc_y.data(), stars.acc_z.data(),
-                              loc_active_idx, n_active);
+        if (stars_has_active) {
+            unpack_species_accels(stars.num_particles, 2, stars.acc_x.data(),
+                                  stars.acc_y.data(), stars.acc_z.data(),
+                                  loc_active_idx, n_active);
+        }
     }
 
     auto end_return = std::chrono::high_resolution_clock::now();
@@ -646,7 +760,7 @@ void GravitySolver::add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
     if (n_active == 0) return;
 
     // Shared Force Constants
-    const Vec3& domain_size = config.domain_size;
+    const Vec3 domain_size = config.domain_size;
     const double G = config.G / (a * a * a);
     const double r_s = config.pm_smoothing_cells * config.cell_size;
     const bool use_pm = config.use_pm;
@@ -695,27 +809,16 @@ void GravitySolver::add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
             double p1_x = loc_px[i], p1_y = loc_py[i], p1_z = loc_pz[i];
             double eps_i = loc_eps[i];
             double eps_sq = eps_i * eps_i;
-            double sum_dphi_dh = 0.0;
 
-            LBVH::traverse(loc_bvh, loc_px, loc_py, loc_pz, p1_x, p1_y, p1_z,
-                           eps_sq, domain_size,
-                           [=, &sum_dphi_dh](int j, double dx, double dy,
-                                             double dz, double r2) {
-                               if (r2 > 0.0 && r2 < eps_sq) {
-                                   double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                                   double term =
-                                       loc_m[j] *
-                                       Kernels::gravity_dphi_dh(r, eps_i);
-                                   if (use_pm) {
-                                       term *= std::erfc(r * inv_two_r_s);
-                                   }
-                                   sum_dphi_dh += term;
-                               }
-                           });
+            const auto res = LBVH::traverse(
+                loc_bvh, loc_px, loc_py, loc_pz, p1_x, p1_y, p1_z, eps_sq,
+                domain_size,
+                XiAccumulator{loc_m, eps_i, eps_sq, inv_two_r_s, use_pm});
 
-            loc_xi[i] = fac * sum_dphi_dh;
+            loc_xi[i] = fac * res.sum_dphi_dh;
         }
     }
+
 #ifdef USE_GPU
 #pragma omp target teams distribute parallel for map(                      \
         to : loc_active_idx[0 : n_active])                                 \
@@ -729,85 +832,20 @@ void GravitySolver::add_pp_accel(DMParticleSystem& dm, GasParticleSystem& gas,
 
         double p1_x = loc_px[i], p1_y = loc_py[i], p1_z = loc_pz[i];
         double eps_i = loc_eps[i];
-        double local_acc_x = 0.0, local_acc_y = 0.0, local_acc_z = 0.0;
         double m_i = loc_m[i];
-        double xi_i = loc_xi[i];
+        double xi_i = use_adaptive ? loc_xi[i] : 0.0;
         uint8_t type_i = loc_type[i];
 
-        LBVH::traverse_tree(
+        const auto acc = LBVH::traverse_tree(
             loc_bvh, loc_px, loc_py, loc_pz, p1_x, p1_y, p1_z, eps_i, search_sq,
             theta_sq, domain_size,
-            [=, &local_acc_x, &local_acc_y, &local_acc_z](
-                int j, double dx, double dy, double dz, double r2) {
-                if (r2 < search_sq) {
-                    double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                    double m_j = loc_m[j];
-                    double eps_j = loc_eps[j];
+            GravityForceVisitor{loc_m, loc_eps, loc_xi, loc_type, G, epsilon,
+                                search_sq, inv_two_r_s, taper_coeff, eps_i, m_i,
+                                xi_i, type_i, use_pm, use_adaptive});
 
-                    double dphi_dr;
-                    if (use_adaptive) {
-                        dphi_dr =
-                            0.5 * (Kernels::gravity_derivatives(r, eps_i) +
-                                   Kernels::gravity_derivatives(r, eps_j));
-                    } else {
-                        dphi_dr = Kernels::gravity_derivatives(r, epsilon);
-                    }
-
-                    double force_mag_over_r = G * dphi_dr / r;
-
-                    if (use_pm) {
-                        force_mag_over_r *=
-                            compute_pm_taper(r, inv_two_r_s, taper_coeff);
-                    }
-
-                    local_acc_x += force_mag_over_r * m_j * dx;
-                    local_acc_y += force_mag_over_r * m_j * dy;
-                    local_acc_z += force_mag_over_r * m_j * dz;
-
-                    // Price & Monaghan (2007) adaptive softening correction
-                    // (same species pairs only; dW/dr <= 0 so leading minus
-                    // makes it attractive)
-                    if (use_adaptive && type_i == loc_type[j]) {
-                        double xi_j = loc_xi[j];
-                        if (xi_i != 0.0 || xi_j != 0.0) {
-                            double dW_dr_i =
-                                (xi_i != 0.0)
-                                    ? Kernels::cubic_spline_gradient(r, eps_i)
-                                    : 0.0;
-                            double dW_dr_j =
-                                (xi_j != 0.0)
-                                    ? Kernels::cubic_spline_gradient(r, eps_j)
-                                    : 0.0;
-
-                            double corr_over_r =
-                                -0.5 * (G / m_i) *
-                                (m_i * xi_i * dW_dr_i + m_j * xi_j * dW_dr_j) /
-                                r;
-
-                            local_acc_x += corr_over_r * dx;
-                            local_acc_y += corr_over_r * dy;
-                            local_acc_z += corr_over_r * dz;
-                        }
-                    }
-                }
-            },
-            [=, &local_acc_x, &local_acc_y, &local_acc_z](
-                double node_mass, double dx, double dy, double dz, double r2) {
-                double r = std::sqrt(r2 + MIN_R2_EPSILON);
-                double force_mag_over_r = G / (r2 * r);
-
-                if (use_pm) {
-                    force_mag_over_r *=
-                        compute_pm_taper(r, inv_two_r_s, taper_coeff);
-                }
-
-                local_acc_x += force_mag_over_r * node_mass * dx;
-                local_acc_y += force_mag_over_r * node_mass * dy;
-                local_acc_z += force_mag_over_r * node_mass * dz;
-            });
-        loc_ax[i] += local_acc_x;
-        loc_ay[i] += local_acc_y;
-        loc_az[i] += local_acc_z;
+        loc_ax[i] += acc.ax;
+        loc_ay[i] += acc.ay;
+        loc_az[i] += acc.az;
     }
 
     auto end_compute = std::chrono::high_resolution_clock::now();

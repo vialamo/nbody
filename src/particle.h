@@ -86,7 +86,15 @@ class ParticleBase {
     std::vector<uint64_t> scratch_uint64;
     std::vector<CIC_Data> scratch_cic;
 
-    void reserve_base(size_t n) {
+    bool compute_morton_order(const Vec3& domain_size) {
+        if (num_particles <= 1) return false;
+        LBVH::compute_morton_and_sort_indices(num_particles, domain_size, pos_x,
+                                              pos_y, pos_z, morton_codes,
+                                              sorted_indices);
+        return true;
+    }
+
+    void reserve_base(size_t n, bool reserve_bvh = true) {
         if (n == 0) return;
 
         pos_x.reserve(n);
@@ -110,7 +118,9 @@ class ParticleBase {
 
         morton_codes.reserve(n);
         sorted_indices.reserve(n);
-        bvh_nodes.reserve(2 * n - 1);
+        if (reserve_bvh) {
+            bvh_nodes.reserve(2 * n - 1);
+        }
 
         ti_step.reserve(n);
         ti_current.reserve(n);

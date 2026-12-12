@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -28,7 +29,7 @@ struct BVHNode {
 
 namespace LBVH {
 
-// Step 1: Computes Morton codes based on 3D positions and generates the sorting
+// Step 1: Compute Morton codes based on 3D positions and generate the sorting
 // index map
 void compute_morton_and_sort_indices(size_t num_particles,
                                      const Vec3& domain_size,
@@ -38,8 +39,8 @@ void compute_morton_and_sort_indices(size_t num_particles,
                                      std::vector<uint64_t>& morton_codes,
                                      std::vector<int>& sorted_indices);
 
-// Step 2: Wires the Karras tree topology and aggregates bounding boxes/masses
-// bottom-up Note: The pos, mass, and h arrays passed here MUST be the newly
+// Step 2: Wire the Karras tree topology and aggregate bounding boxes/masses
+// bottom-up. Note: The pos, mass, and h arrays passed here must be the newly
 // sorted arrays
 void build_topology_and_aggregate(
     size_t num_particles, const std::vector<double>& sorted_pos_x,
@@ -59,10 +60,12 @@ void update_h_and_bboxes(size_t num_particles, const std::vector<double>& pos_x,
 #pragma omp declare target
 #endif
 template <typename LeafOperation>
-inline void traverse(const BVHNode* bvh_nodes, const double* target_pos_x,
-                     const double* target_pos_y, const double* target_pos_z,
-                     double px, double py, double pz, double search_sq,
-                     const Vec3& domain_size, LeafOperation&& leaf_op) {
+inline LeafOperation traverse(const BVHNode* bvh_nodes,
+                              const double* target_pos_x,
+                              const double* target_pos_y,
+                              const double* target_pos_z, double px, double py,
+                              double pz, double search_sq,
+                              const Vec3& domain_size, LeafOperation leaf_op) {
     constexpr int MAX_STACK_SIZE = 128;
     int stack[MAX_STACK_SIZE];
     int stack_ptr = 0;
@@ -92,27 +95,28 @@ inline void traverse(const BVHNode* bvh_nodes, const double* target_pos_x,
                 periodic_displacement(target_pos_z[j] - pz, domain_size.z);
             double r2 = dx * dx + dy * dy + dz * dz;
 
-            // Call the lambda
             leaf_op(j, dx, dy, dz, r2);
         } else {
             if (stack_ptr + 2 > MAX_STACK_SIZE) {
                 printf("FATAL ERROR: LBVH traversal stack overflow\n");
-                return;
+                return leaf_op;
             }
             stack[stack_ptr++] = node.left_child;
             stack[stack_ptr++] = node.right_child;
         }
     }
+
+    return leaf_op;
 }
 
-template <typename LeafOperation, typename MonopoleOperation>
-inline void traverse_tree(const BVHNode* bvh_nodes, const double* target_pos_x,
-                          const double* target_pos_y,
-                          const double* target_pos_z, double px, double py,
-                          double pz, double eps_i, double search_sq,
-                          double theta_sq, const Vec3& domain_size,
-                          LeafOperation&& leaf_op,
-                          MonopoleOperation&& monopole_op) {
+template <typename TreeVisitor>
+inline TreeVisitor traverse_tree(const BVHNode* bvh_nodes,
+                                 const double* target_pos_x,
+                                 const double* target_pos_y,
+                                 const double* target_pos_z, double px,
+                                 double py, double pz, double eps_i,
+                                 double search_sq, double theta_sq,
+                                 const Vec3& domain_size, TreeVisitor visitor) {
     constexpr int MAX_STACK_SIZE = 128;
     int stack[MAX_STACK_SIZE];
     int stack_ptr = 0;
@@ -142,41 +146,76 @@ inline void traverse_tree(const BVHNode* bvh_nodes, const double* target_pos_x,
                 periodic_displacement(target_pos_z[j] - pz, domain_size.z);
             double r2 = dx * dx + dy * dy + dz * dz;
 
-            leaf_op(j, dx, dy, dz, r2);
+            visitor.eval_leaf(j, dx, dy, dz, r2);
         } else {
             double safe_eps = (eps_i > node.max_eps) ? eps_i : node.max_eps;
 
             if (theta_sq > 0.0 && dist_sq > safe_eps * safe_eps) {
-                double sx = node.bbox.max_x - node.bbox.min_x;
-                double sy = node.bbox.max_y - node.bbox.min_y;
-                double sz = node.bbox.max_z - node.bbox.min_z;
-                double s = (sx > sy) ? sx : sy;
-                if (sz > s) s = sz;
+                const double sx = node.bbox.max_x - node.bbox.min_x;
+                const double sy = node.bbox.max_y - node.bbox.min_y;
+                const double sz = node.bbox.max_z - node.bbox.min_z;
+                const double half_lx = 0.5 * domain_size.x;
+                const double half_ly = 0.5 * domain_size.y;
+                const double half_lz = 0.5 * domain_size.z;
 
-                double dx =
-                    periodic_displacement(node.com_x - px, domain_size.x);
-                double dy =
-                    periodic_displacement(node.com_y - py, domain_size.y);
-                double dz =
-                    periodic_displacement(node.com_z - pz, domain_size.z);
-                double r2_com = dx * dx + dy * dy + dz * dz;
+                // Nodes spanning >= L/2 have no unambiguous unwrapped COM
+                if (sx < half_lx && sy < half_ly && sz < half_lz) {
+                    double s = (sx > sy) ? sx : sy;
+                    if (sz > s) s = sz;
 
-                if (s * s < theta_sq * r2_com) {
-                    if (r2_com < search_sq) {
-                        monopole_op(node.mass, dx, dy, dz, r2_com);
+                    const double dx =
+                        periodic_displacement(node.com_x - px, domain_size.x);
+                    const double dy =
+                        periodic_displacement(node.com_y - py, domain_size.y);
+                    const double dz =
+                        periodic_displacement(node.com_z - pz, domain_size.z);
+                    const double r2_com = dx * dx + dy * dy + dz * dz;
+
+                    if (s * s < theta_sq * r2_com) {
+                        const double cx =
+                            0.5 * (node.bbox.min_x + node.bbox.max_x);
+                        const double cy =
+                            0.5 * (node.bbox.min_y + node.bbox.max_y);
+                        const double cz =
+                            0.5 * (node.bbox.min_z + node.bbox.max_z);
+
+                        double max_dx = std::fabs(periodic_displacement(
+                                            cx - px, domain_size.x)) +
+                                        0.5 * sx;
+                        double max_dy = std::fabs(periodic_displacement(
+                                            cy - py, domain_size.y)) +
+                                        0.5 * sy;
+                        double max_dz = std::fabs(periodic_displacement(
+                                            cz - pz, domain_size.z)) +
+                                        0.5 * sz;
+                        if (max_dx > half_lx) max_dx = half_lx;
+                        if (max_dy > half_ly) max_dy = half_ly;
+                        if (max_dz > half_lz) max_dz = half_lz;
+
+                        const double max_dist_sq =
+                            max_dx * max_dx + max_dy * max_dy + max_dz * max_dz;
+
+                        // Only accept monopole if the entire node lies within
+                        // search_sq; straddling nodes fall through and open
+                        if (max_dist_sq < search_sq) {
+                            visitor.eval_monopole(node.mass, dx, dy, dz,
+                                                  r2_com);
+                            continue;
+                        }
                     }
-                    continue;
                 }
             }
 
             if (stack_ptr + 2 > MAX_STACK_SIZE) {
                 printf("FATAL ERROR: LBVH traversal stack overflow\n");
-                return;
+                return visitor;
             }
             stack[stack_ptr++] = node.left_child;
             stack[stack_ptr++] = node.right_child;
         }
     }
+
+    return visitor;
 }
 #if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp end declare target

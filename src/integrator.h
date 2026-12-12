@@ -26,8 +26,8 @@ class Integrator {
     void KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
                   Diagnostics& diag);
 
-    void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double dt_actual,
-                             double a, double H, const Config& config);
+    void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double t_start,
+                             double dt_actual, double a, const Config& config);
 
     Integrator() = default;
     ~Integrator() = default;
@@ -36,9 +36,11 @@ class Integrator {
     void apply_kick(SimState& state, uint64_t ti_dt, const Config& config,
                     bool is_kick1);
     void apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt, double a,
-                        double H, const Config& config, bool is_kick1);
+                        const Config& config, bool is_kick1);
     void compute_forces(SimState& state, const Config& config,
                         Diagnostics& diag, bool force_pm = false);
+
+    uint64_t spatial_sort_counter = 0;
 
 #ifdef GPU_CPU_PARALLEL_EXECUTION
     Worker pp_worker;

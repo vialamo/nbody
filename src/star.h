@@ -16,7 +16,7 @@ class StarParticleSystem : public ParticleBase {
 
     StarParticleSystem(const Config& config);
 
-    void build_lbvh(const Config& config);
+    void sort_spatially(const Vec3& domain_size);
 
     void add_particle(double px, double py, double pz, double vx, double vy,
                       double vz, double ax, double ay, double az, double apmx,

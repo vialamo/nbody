@@ -245,6 +245,7 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
             // Calculate exact time asleep to catch up to current clock
             uint64_t ti_actual_asleep = ti_global_time - ti_start_old;
             double dt_actual = ti_actual_asleep * config.timebase_to_float;
+            double t_start = ti_start_old * config.timebase_to_float;
 
             // Discard the accumulated impulses
             hydro_dv_x[i] = 0.0;
@@ -253,7 +254,8 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
             hydro_du[i] = 0.0;
             hydro_de[i] = 0.0;
 
-            integrator.kick_wakeup_catchup(*this, i, dt_actual, a, H, config);
+            integrator.kick_wakeup_catchup(*this, i, t_start, dt_actual, a,
+                                           config);
 
             changed_timestep[i] = (ti_step[i] == ti_dt ? 0 : 1);
             ti_step[i] = ti_dt;

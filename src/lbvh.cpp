@@ -11,6 +11,7 @@
 
 #include "math_utils.h"
 #include "types.h"
+#include "utils.h"
 
 namespace LBVH {
 
@@ -290,14 +291,13 @@ void update_h_and_bboxes(size_t num_particles, const std::vector<double>& pos_x,
 
 #ifdef USE_GPU
 Workspace::~Workspace() {
-    int dev = omp_get_default_device();
     if (current_padded_capacity > 0) {
-        omp_target_free(d_padded_morton, dev);
-        omp_target_free(d_padded_indices, dev);
+        free_buf(d_padded_morton);
+        free_buf(d_padded_indices);
         current_padded_capacity = 0;
     }
     if (current_flags_capacity > 0) {
-        omp_target_free(d_atomic_flags, dev);
+        free_buf(d_atomic_flags);
         current_flags_capacity = 0;
     }
 }
@@ -339,15 +339,12 @@ void compute_morton_and_sort_indices(Workspace& ws, size_t num_particles,
 
     // Persistent GPU allocation for the padded buffers
     if (padded_n > ws.current_padded_capacity) {
-        int dev = omp_get_default_device();
         if (ws.current_padded_capacity > 0) {
-            omp_target_free(ws.d_padded_morton, dev);
-            omp_target_free(ws.d_padded_indices, dev);
+            free_buf(ws.d_padded_morton);
+            free_buf(ws.d_padded_indices);
         }
-        ws.d_padded_morton =
-            (uint64_t*)omp_target_alloc(padded_n * sizeof(uint64_t), dev);
-        ws.d_padded_indices =
-            (int*)omp_target_alloc(padded_n * sizeof(int), dev);
+        ws.d_padded_morton = alloc_buf<uint64_t>(padded_n);
+        ws.d_padded_indices = alloc_buf<int>(padded_n);
         ws.current_padded_capacity = padded_n;
     }
 
@@ -414,6 +411,28 @@ void build_topology_and_aggregate(
     if (num_particles == 0) return;
     const int n = static_cast<int>(num_particles);
     const int num_nodes = 2 * n - 1;
+    const bool has_eps = (sorted_eps != nullptr);
+
+    if (n == 1) {
+#pragma omp target is_device_ptr(sorted_pos_x, sorted_pos_y, sorted_pos_z, \
+                                     sorted_mass, sorted_eps, bvh_nodes)
+        {
+            const double px = sorted_pos_x[0];
+            const double py = sorted_pos_y[0];
+            const double pz = sorted_pos_z[0];
+            bvh_nodes[0].parent = -1;
+            bvh_nodes[0].left_child = -1;
+            bvh_nodes[0].right_child = -1;
+            bvh_nodes[0].particle_idx = 0;
+            bvh_nodes[0].bbox = {px, py, pz, px, py, pz};
+            bvh_nodes[0].mass = sorted_mass[0];
+            bvh_nodes[0].com_x = px;
+            bvh_nodes[0].com_y = py;
+            bvh_nodes[0].com_z = pz;
+            bvh_nodes[0].max_eps = has_eps ? sorted_eps[0] : 0.0;
+        }
+        return;
+    }
 
     // Initialize Leaf Nodes
 #pragma omp target teams distribute parallel for is_device_ptr(bvh_nodes)
@@ -423,8 +442,6 @@ void build_topology_and_aggregate(
         bvh_nodes[leaf_idx].left_child = -1;
         bvh_nodes[leaf_idx].right_child = -1;
     }
-
-    if (n < 2) return;
 
     // Construct Internal Nodes (Karras 2012)
 #pragma omp target teams distribute parallel for is_device_ptr(morton_codes, \
@@ -484,12 +501,10 @@ void build_topology_and_aggregate(
     size_t flags_size = static_cast<size_t>(num_nodes);
 
     if (flags_size > ws.current_flags_capacity) {
-        int dev = omp_get_default_device();
         if (ws.current_flags_capacity > 0) {
-            omp_target_free(ws.d_atomic_flags, dev);
+            free_buf(ws.d_atomic_flags);
         }
-        ws.d_atomic_flags =
-            (int*)omp_target_alloc(flags_size * sizeof(int), dev);
+        ws.d_atomic_flags = alloc_buf<int>(flags_size);
         ws.current_flags_capacity = flags_size;
     }
 
@@ -500,8 +515,6 @@ void build_topology_and_aggregate(
     for (int i = 0; i < n - 1; ++i) {
         d_ready[i] = 0;
     }
-
-    const bool has_eps = (sorted_eps != nullptr);
 
     // Initialize leaves and mark them ready at level 1
 #pragma omp target teams distribute parallel for is_device_ptr(            \

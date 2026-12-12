@@ -17,25 +17,45 @@
 #include "types.h"
 
 namespace {
-inline double get_particle_kick_half_dt(const Config& config,
-                                        uint64_t ti_global_time,
-                                        uint64_t ti_dt_macro, uint64_t ti_end,
-                                        uint64_t ti_step, bool is_kick1) {
-    double dt_step = ti_step * config.timebase_to_float;
-    if (!config.individual_particle_timesteps) return dt_step / 2.0;
+// Inside anonymous namespace in integrator.cpp:
+inline bool get_particle_kick_window(const Config& config,
+                                     uint64_t ti_global_time,
+                                     uint64_t ti_dt_macro, uint64_t ti_end,
+                                     uint64_t ti_step, bool is_kick1,
+                                     uint64_t& ti_start_out, double& half_dt,
+                                     double& t0, double& t1) {
+    if (ti_step == 0) return false;
 
-    uint64_t ti_start = ti_end - ti_step;
-    bool do_kick = false;
+    const uint64_t ti_start = (ti_end >= ti_step) ? (ti_end - ti_step) : 0ULL;
 
-    if (is_kick1) {
-        // KICK 1: Particle's step started when this macro-step started
-        do_kick = (ti_start == (ti_global_time - ti_dt_macro));
-    } else {
-        // KICK 2: Particle's step ends right now
-        do_kick = (ti_end == ti_global_time);
+    if (config.individual_particle_timesteps) {
+        bool do_kick = false;
+        if (is_kick1) {
+            // KICK 1: Particle's step started when this macro-step started
+            do_kick = (ti_global_time >= ti_dt_macro) &&
+                      (ti_start == (ti_global_time - ti_dt_macro));
+        } else {
+            // KICK 2: Particle's step ends right now
+            do_kick = (ti_end == ti_global_time);
+        }
+        if (!do_kick) return false;
     }
 
-    return do_kick ? (dt_step / 2.0) : 0.0;
+    const double tb = config.timebase_to_float;
+    const double t_step_start = ti_start * tb;
+    const double dt_step = ti_step * tb;
+
+    ti_start_out = ti_start;
+    half_dt = 0.5 * dt_step;
+
+    if (is_kick1) {
+        t0 = t_step_start;
+        t1 = t_step_start + half_dt;
+    } else {
+        t0 = t_step_start + half_dt;
+        t1 = t_step_start + dt_step;
+    }
+    return true;
 }
 
 struct KickResult {
@@ -50,97 +70,142 @@ inline KickResult apply_velocity_kicks(GasParticleSystem& gas, size_t i,
     KickResult res;
     const double m = gas.mass[i];
 
-    // Cache old velocities
-    double vx_old = gas.vel_x[i];
-    double vy_old = gas.vel_y[i];
-    double vz_old = gas.vel_z[i];
-
-    double ke_old =
+    const double vx_old = gas.vel_x[i];
+    const double vy_old = gas.vel_y[i];
+    const double vz_old = gas.vel_z[i];
+    const double ke_old =
         0.5 * m * (vx_old * vx_old + vy_old * vy_old + vz_old * vz_old);
 
-    // Gravity-only integration (for diagnostics)
-    double vx_g = vx_old + gas.acc_x[i] * dt;
-    double vy_g = vy_old + gas.acc_y[i] * dt;
-    double vz_g = vz_old + gas.acc_z[i] * dt;
-    double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
-    res.grav_work = ke_g - ke_old;
+    if (is_kick1) {
+        // Kick 1: Gravity half-kick at t_start -> Hubble drag [t_start, t_mid]
+        const double vx_g = vx_old + gas.acc_x[i] * dt;
+        const double vy_g = vy_old + gas.acc_y[i] * dt;
+        const double vz_g = vz_old + gas.acc_z[i] * dt;
+        const double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
+        res.grav_work = ke_g - ke_old;
 
-    // Total physical integration (Gravity + Hydro)
-    double vx_phys = vx_g + (!is_kick1 ? gas.hydro_dv_x[i] : 0.0);
-    double vy_phys = vy_g + (!is_kick1 ? gas.hydro_dv_y[i] : 0.0);
-    double vz_phys = vz_g + (!is_kick1 ? gas.hydro_dv_z[i] : 0.0);
-    double ke_phys =
-        0.5 * m * (vx_phys * vx_phys + vy_phys * vy_phys + vz_phys * vz_phys);
+        gas.vel_x[i] = vx_g * drag_factor;
+        gas.vel_y[i] = vy_g * drag_factor;
+        gas.vel_z[i] = vz_g * drag_factor;
 
-    if (!is_kick1) {
+        const double ke_new =
+            0.5 * m *
+            (gas.vel_x[i] * gas.vel_x[i] + gas.vel_y[i] * gas.vel_y[i] +
+             gas.vel_z[i] * gas.vel_z[i]);
+        res.drag_work = ke_new - ke_g;
+        res.ke_spec = ke_new / m;
+    } else {
+        // Kick 2: Hubble drag [t_mid, t_end] -> Gravity + Hydro at t_end
+        const double vx_d = vx_old * drag_factor;
+        const double vy_d = vy_old * drag_factor;
+        const double vz_d = vz_old * drag_factor;
+        const double ke_d = 0.5 * m * (vx_d * vx_d + vy_d * vy_d + vz_d * vz_d);
+        res.drag_work = ke_d - ke_old;
+
+        const double vx_g = vx_d + gas.acc_x[i] * dt;
+        const double vy_g = vy_d + gas.acc_y[i] * dt;
+        const double vz_g = vz_d + gas.acc_z[i] * dt;
+        const double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
+        res.grav_work = ke_g - ke_d;
+
+        gas.vel_x[i] = vx_g + gas.hydro_dv_x[i];
+        gas.vel_y[i] = vy_g + gas.hydro_dv_y[i];
+        gas.vel_z[i] = vz_g + gas.hydro_dv_z[i];
+
         gas.hydro_dv_x[i] = 0.0;
         gas.hydro_dv_y[i] = 0.0;
         gas.hydro_dv_z[i] = 0.0;
+
+        const double ke_new =
+            0.5 * m *
+            (gas.vel_x[i] * gas.vel_x[i] + gas.vel_y[i] * gas.vel_y[i] +
+             gas.vel_z[i] * gas.vel_z[i]);
+        res.ke_spec = ke_new / m;
     }
-
-    // Cosmological drag applied directly to the global arrays
-    gas.vel_x[i] = vx_phys * drag_factor;
-    gas.vel_y[i] = vy_phys * drag_factor;
-    gas.vel_z[i] = vz_phys * drag_factor;
-
-    double ke_new = 0.5 * m *
-                    (gas.vel_x[i] * gas.vel_x[i] + gas.vel_y[i] * gas.vel_y[i] +
-                     gas.vel_z[i] * gas.vel_z[i]);
-
-    res.drag_work = ke_new - ke_phys;
-    res.ke_spec = ke_new / m;
 
     return res;
 }
 
-void apply_collisionless_kick(ParticleView p, uint64_t ti_dt, double a,
-                              double H, const Config& config, bool is_kick1) {
+void apply_collisionless_kick(ParticleView p, uint64_t ti_dt,
+                              const Config& config, bool is_kick1) {
     if (p.num_particles == 0) return;
 
     double step_grav_work = 0.0;
     double step_exp_work = 0.0;
     const size_t n = p.num_particles;
 
-#pragma omp parallel for reduction(+ : step_grav_work, step_exp_work) \
-    schedule(static)
-    for (size_t i = 0; i < n; i++) {
-        double half_dt =
-            get_particle_kick_half_dt(config, p.ti_global_time, ti_dt,
-                                      p.ti_end[i], p.ti_step[i], is_kick1);
+#pragma omp parallel reduction(+ : step_grav_work, step_exp_work)
+    {
+        uint64_t cached_step = 0;
+        uint64_t cached_start = 0;
+        double cached_drag = 1.0;
+        double dummy_exp = 0.0;
 
-        if (half_dt <= 0.0) continue;
+#pragma omp for schedule(static)
+        for (size_t i = 0; i < n; i++) {
+            uint64_t ti_start = 0;
+            double half_dt = 0.0, t0 = 0.0, t1 = 0.0;
+            if (!get_particle_kick_window(config, p.ti_global_time, ti_dt,
+                                          p.ti_end[i], p.ti_step[i], is_kick1,
+                                          ti_start, half_dt, t0, t1)) {
+                continue;
+            }
 
-        double drag_factor = 1.0;
-        if (H > 0.0 && a > 0.0) {
-            double a_next = a + a * H * half_dt;
-            drag_factor = (a / a_next) * (a / a_next);
+            if (p.ti_step[i] != cached_step || ti_start != cached_start) {
+                Cosmology::compute_step_factors(t0, t1, config, cached_drag,
+                                                dummy_exp);
+                cached_step = p.ti_step[i];
+                cached_start = ti_start;
+            }
+            const double drag_factor = cached_drag;
+
+            const double m = p.mass[i];
+            const double vx_old = p.vel_x[i];
+            const double vy_old = p.vel_y[i];
+            const double vz_old = p.vel_z[i];
+            const double ke_old =
+                0.5 * m * (vx_old * vx_old + vy_old * vy_old + vz_old * vz_old);
+
+            if (is_kick1) {
+                const double vx_g = vx_old + p.acc_x[i] * half_dt;
+                const double vy_g = vy_old + p.acc_y[i] * half_dt;
+                const double vz_g = vz_old + p.acc_z[i] * half_dt;
+                const double ke_g =
+                    0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
+                step_grav_work += (ke_g - ke_old);
+
+                const double vx_new = vx_g * drag_factor;
+                const double vy_new = vy_g * drag_factor;
+                const double vz_new = vz_g * drag_factor;
+                const double ke_new =
+                    0.5 * m *
+                    (vx_new * vx_new + vy_new * vy_new + vz_new * vz_new);
+                step_exp_work += (ke_g - ke_new);
+
+                p.vel_x[i] = vx_new;
+                p.vel_y[i] = vy_new;
+                p.vel_z[i] = vz_new;
+            } else {
+                const double vx_d = vx_old * drag_factor;
+                const double vy_d = vy_old * drag_factor;
+                const double vz_d = vz_old * drag_factor;
+                const double ke_d =
+                    0.5 * m * (vx_d * vx_d + vy_d * vy_d + vz_d * vz_d);
+                step_exp_work += (ke_old - ke_d);
+
+                const double vx_new = vx_d + p.acc_x[i] * half_dt;
+                const double vy_new = vy_d + p.acc_y[i] * half_dt;
+                const double vz_new = vz_d + p.acc_z[i] * half_dt;
+                const double ke_new =
+                    0.5 * m *
+                    (vx_new * vx_new + vy_new * vy_new + vz_new * vz_new);
+                step_grav_work += (ke_new - ke_d);
+
+                p.vel_x[i] = vx_new;
+                p.vel_y[i] = vy_new;
+                p.vel_z[i] = vz_new;
+            }
         }
-
-        double m = p.mass[i];
-        double vx_old = p.vel_x[i];
-        double vy_old = p.vel_y[i];
-        double vz_old = p.vel_z[i];
-
-        double vx_g = vx_old + p.acc_x[i] * half_dt;
-        double vy_g = vy_old + p.acc_y[i] * half_dt;
-        double vz_g = vz_old + p.acc_z[i] * half_dt;
-
-        double ke_old =
-            0.5 * m * (vx_old * vx_old + vy_old * vy_old + vz_old * vz_old);
-        double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
-        step_grav_work += (ke_g - ke_old);
-
-        double vx_new = vx_g * drag_factor;
-        double vy_new = vy_g * drag_factor;
-        double vz_new = vz_g * drag_factor;
-
-        double ke_new =
-            0.5 * m * (vx_new * vx_new + vy_new * vy_new + vz_new * vz_new);
-        step_exp_work += (ke_g - ke_new);
-
-        p.vel_x[i] = vx_new;
-        p.vel_y[i] = vy_new;
-        p.vel_z[i] = vz_new;
     }
 
     p.budget->gravitational_work += step_grav_work;
@@ -213,7 +278,7 @@ void enforce_boundary_conditions(SimState& state, const Config& config) {
 }  // namespace
 
 void Integrator::kick_wakeup_catchup(GasParticleSystem& gas, size_t i,
-                                     double dt_actual, double a, double H,
+                                     double t_start, double dt_actual, double a,
                                      const Config& config) {
     // Kinematic update using continuous rates computed before sleep
     gas.vel_x[i] += (gas.acc_x[i] + gas.hydro_acc_x[i]) * dt_actual;
@@ -223,8 +288,8 @@ void Integrator::kick_wakeup_catchup(GasParticleSystem& gas, size_t i,
     // Apply Hubble Drag
     double drag_factor = 1.0;
     double expansion_factor = 0.0;
-    Cosmology::compute_step_factors(a, H, dt_actual, config.gamma, drag_factor,
-                                    expansion_factor);
+    Cosmology::compute_step_factors(t_start, t_start + dt_actual, config,
+                                    drag_factor, expansion_factor);
 
     gas.vel_x[i] *= drag_factor;
     gas.vel_y[i] *= drag_factor;
@@ -235,65 +300,81 @@ void Integrator::kick_wakeup_catchup(GasParticleSystem& gas, size_t i,
 }
 
 void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
-                                double a, double H, const Config& config,
-                                bool is_kick1) {
+                                double a, const Config& config, bool is_kick1) {
+    const size_t n = gas.num_particles;
+    if (n == 0) return;
+
     double step_grav_work = 0.0;
     double step_exp_work = 0.0;
     double step_def_energy = 0.0;
     double step_entropy_energy = 0.0;
     double step_injected_energy = 0.0;
-    const size_t n = gas.num_particles;
 
-#pragma omp parallel for reduction(+ : step_grav_work, step_exp_work,        \
-                                       step_def_energy, step_entropy_energy, \
-                                       step_injected_energy) schedule(static)
-    for (size_t i = 0; i < n; i++) {
-        // Determine if this particle should be kicked based on timeline
-        double half_dt =
-            get_particle_kick_half_dt(config, gas.ti_global_time, ti_dt,
-                                      gas.ti_end[i], gas.ti_step[i], is_kick1);
+#pragma omp parallel reduction(+ : step_grav_work, step_exp_work,        \
+                                   step_def_energy, step_entropy_energy, \
+                                   step_injected_energy)
+    {
+        uint64_t cached_step = 0;
+        uint64_t cached_start = 0;
+        double cached_drag = 1.0;
+        double cached_exp = 0.0;
 
-        if (half_dt <= 0.0) continue;
+#pragma omp for schedule(static)
+        for (size_t i = 0; i < n; i++) {
+            uint64_t ti_start = 0;
+            double half_dt = 0.0, t0 = 0.0, t1 = 0.0;
+            if (!get_particle_kick_window(
+                    config, gas.ti_global_time, ti_dt, gas.ti_end[i],
+                    gas.ti_step[i], is_kick1, ti_start, half_dt, t0, t1)) {
+                continue;
+            }
 
-        if (is_kick1) {
-            gas.snap_vel_x[i] = gas.vel_x[i];
-            gas.snap_vel_y[i] = gas.vel_y[i];
-            gas.snap_vel_z[i] = gas.vel_z[i];
-            gas.snap_u[i] = gas.u[i];
-            gas.snap_total_energy[i] = gas.total_energy[i];
-            gas.snap_pressure[i] = gas.pressure[i];
-            gas.snap_entropy[i] = gas.entropy[i];
+            if (is_kick1) {
+                gas.snap_vel_x[i] = gas.vel_x[i];
+                gas.snap_vel_y[i] = gas.vel_y[i];
+                gas.snap_vel_z[i] = gas.vel_z[i];
+                gas.snap_u[i] = gas.u[i];
+                gas.snap_total_energy[i] = gas.total_energy[i];
+                gas.snap_pressure[i] = gas.pressure[i];
+                gas.snap_entropy[i] = gas.entropy[i];
+            }
+
+            if (gas.ti_step[i] != cached_step || ti_start != cached_start) {
+                Cosmology::compute_step_factors(t0, t1, config, cached_drag,
+                                                cached_exp);
+                cached_step = gas.ti_step[i];
+                cached_start = ti_start;
+            }
+            const double drag_factor = cached_drag;
+            const double expansion_factor = cached_exp;
+
+            Integrator::KickWork work;
+
+            // Kinematics (In-place velocity updates & mechanical work)
+            auto kin =
+                apply_velocity_kicks(gas, i, half_dt, drag_factor, is_kick1);
+            work.grav_work = kin.grav_work;
+
+            // Thermodynamic Update (In-place integration & arbitration)
+            Thermodynamics::kick_particle_thermodynamics(
+                gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
+                expansion_factor, a, config, is_kick1, work);
+
+            // Passive scalar (metal) diffusion update
+            if (!is_kick1) {
+                gas.metal_frac[i] = std::clamp(
+                    gas.metal_frac[i] + gas.hydro_dM_Z[i] / gas.mass[i], 0.0,
+                    1.0);
+                gas.hydro_dM_Z[i] = 0.0;
+            }
+
+            // Accumulate local diagnostic work
+            step_grav_work += work.grav_work;
+            step_exp_work += work.exp_work;
+            step_def_energy += work.def_energy;
+            step_entropy_energy += work.entropy_energy;
+            step_injected_energy += work.injected_energy;
         }
-
-        Integrator::KickWork work;
-
-        // Cosmological Factors
-        double drag_factor, expansion_factor;
-        Cosmology::compute_step_factors(a, H, half_dt, config.gamma,
-                                        drag_factor, expansion_factor);
-
-        // Kinematics (In-place velocity updates & mechanical work)
-        auto kin = apply_velocity_kicks(gas, i, half_dt, drag_factor, is_kick1);
-        work.grav_work = kin.grav_work;
-
-        // Thermodynamic Update (In-place integration & arbitration)
-        Thermodynamics::kick_particle_thermodynamics(
-            gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
-            expansion_factor, a, config, is_kick1, work);
-
-        // Passive scalar (metal) diffusion update
-        if (!is_kick1) {
-            gas.metal_frac[i] = std::clamp(
-                gas.metal_frac[i] + gas.hydro_dM_Z[i] / gas.mass[i], 0.0, 1.0);
-            gas.hydro_dM_Z[i] = 0.0;
-        }
-
-        // Accumulate local diagnostic work
-        step_grav_work += work.grav_work;
-        step_exp_work += work.exp_work;
-        step_def_energy += work.def_energy;
-        step_entropy_energy += work.entropy_energy;
-        step_injected_energy += work.injected_energy;
     }
 
     // Update global diagnostics
@@ -309,13 +390,24 @@ void Integrator::compute_forces(SimState& state, const Config& config,
     // Update softening
     state.gravity.update_softening(state.scale_factor, config);
 
-    // Build trees
+    const bool do_pm_step =
+        config.use_pm && (force_pm || !config.individual_particle_timesteps ||
+                          (config.ti_pm_step > 0 &&
+                           (state.ti_total_time % config.ti_pm_step) == 0));
+
+    const bool is_coarse_sync =
+        force_pm || do_pm_step || !config.individual_particle_timesteps ||
+        (!config.use_pm && state.dm.get_num_active() == state.dm.num_particles);
+
+    // Build gas LBVH every step.
+    // periodically Morton-sort DM & stars for cache locality
     {
         ScopedTimer timer(diag, TimerRegion::Tree);
-#ifndef USE_GPU
-        state.dm.build_lbvh(config);
-        state.stars.build_lbvh(config);
-#endif
+        if (force_pm ||
+            (is_coarse_sync && (++spatial_sort_counter % 16 == 0))) {
+            state.dm.sort_spatially(config.domain_size);
+            state.stars.sort_spatially(config.domain_size);
+        }
         state.gas.build_lbvh(config);
     }
 
@@ -323,17 +415,11 @@ void Integrator::compute_forces(SimState& state, const Config& config,
     {
         ScopedTimer timer(diag, TimerRegion::PM);
         if (config.use_pm) {
-            const bool do_pm_step =
-                force_pm || !config.individual_particle_timesteps ||
-                ((state.ti_total_time % config.ti_pm_step) == 0);
-
             if (do_pm_step) {
                 state.pm.bin_and_assign_mass(state, config);
                 state.pm.compute_acceleration(state, config);
                 state.pm.interpolate_forces(state, config);
             }
-            // Seed active particles with their latest cached PM acceleration
-            // before add_pp_accel (+=) adds the short-range PP acceleration
             state.gravity.seed_accels_from_pm(state);
         } else {
             state.gravity.reset_accels(state, config);
@@ -396,13 +482,10 @@ void Integrator::compute_forces(SimState& state, const Config& config,
 
 void Integrator::apply_kick(SimState& state, uint64_t ti_dt,
                             const Config& config, bool is_kick1) {
-    apply_collisionless_kick(state.dm.view(), ti_dt, state.scale_factor,
-                             state.hubble_param, config, is_kick1);
-    apply_collisionless_kick(state.stars.view(), ti_dt, state.scale_factor,
-                             state.hubble_param, config, is_kick1);
+    apply_collisionless_kick(state.dm.view(), ti_dt, config, is_kick1);
+    apply_collisionless_kick(state.stars.view(), ti_dt, config, is_kick1);
 
-    apply_gas_kick(state.gas, ti_dt, state.scale_factor, state.hubble_param,
-                   config, is_kick1);
+    apply_gas_kick(state.gas, ti_dt, state.scale_factor, config, is_kick1);
 }
 
 void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
@@ -467,6 +550,8 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
 }
 
 void Integrator::initialize(SimState& state, const Config& config) {
+    spatial_sort_counter = 0;
+
     state.gravity.update_softening(state.scale_factor, config);
     state.gas.build_lbvh(config);
 
