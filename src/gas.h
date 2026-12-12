@@ -82,6 +82,8 @@ class GasParticleSystem : public ParticleBase {
 
     double min_h_cap;
 
+    std::vector<uint64_t> id;
+
     // Debugging
     std::vector<double> n_enc_final;
 
@@ -130,4 +132,6 @@ class GasParticleSystem : public ParticleBase {
     // Reusable scratch buffers for sort_arrays()
     std::vector<Eigen::Vector3d> scratch_vec3;
     std::vector<Eigen::Matrix3d> scratch_mat3;
+
+    uint64_t next_id = 0;
 };

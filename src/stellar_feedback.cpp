@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <mutex>
 #include <vector>
 
 #include "config.h"
@@ -13,6 +12,7 @@
 #include "gas.h"
 #include "kernels.h"
 #include "lbvh.h"
+#include "math_utils.h"
 #include "star.h"
 #include "thermodynamics.h"
 
@@ -24,23 +24,9 @@ struct GasNeighbor {
     double weight;
 };
 
-// Stateless SplitMix64 helpers give each exploding star an independent,
-// thread-safe PRNG stream seeded from StellarFeedback::rng and star index
-inline uint64_t splitmix64_next(uint64_t& state) noexcept {
-    uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
-
-inline double uniform01(uint64_t& state) noexcept {
-    return static_cast<double>(splitmix64_next(state) >> 11) *
-           (1.0 / 9007199254740992.0);
-}
-
 }  // namespace
 
-StellarFeedback::StellarFeedback(const Config& config) : rng(config.seed + 1) {}
+StellarFeedback::StellarFeedback(const Config& /*config*/) {}
 
 size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                                        GasParticleSystem& gas,
@@ -81,9 +67,8 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
     // ========================================================================
     ws.active_stars.clear();
     const int64_t num_stars = static_cast<int64_t>(stars.num_particles);
-    int any_sn_burst = 0;
 
-#pragma omp parallel reduction(| : any_sn_burst) if (num_stars >= 4096)
+#pragma omp parallel if (num_stars >= 4096)
     {
         std::vector<ActiveStar> local_active;
 
@@ -134,9 +119,6 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 {s, dm_eject, static_cast<uint8_t>(do_mass_return ? 1 : 0),
                  static_cast<uint8_t>(do_sn_burst ? 1 : 0),
                  static_cast<uint8_t>(was_exploded ? 1 : 0)});
-            if (do_sn_burst) {
-                any_sn_burst = 1;
-            }
         }
 
         if (!local_active.empty()) {
@@ -153,15 +135,10 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
         return 0;
     }
 
-    uint64_t step_seed = 0;
-    if (any_sn_burst != 0) {
-        const uint64_t seed_hi = static_cast<uint64_t>(rng());
-        const uint64_t seed_lo = static_cast<uint64_t>(rng());
-        step_seed = (seed_hi << 32) ^ seed_lo;
-    }
-
+    const uint64_t seed_u64 = static_cast<uint64_t>(config.seed);
     const int64_t num_active = static_cast<int64_t>(ws.active_stars.size());
     ws.prepare(gas.num_particles, ws.active_stars.size() * target_ngb);
+    const uint64_t* gas_ids = gas.id.data();
 
     size_t total_heated = 0;
     double step_sn_energy = 0.0;
@@ -220,15 +197,19 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
 
             if (neighbors.empty()) continue;
 
+            auto cmp_nb = [gas_ids](const GasNeighbor& lhs,
+                                    const GasNeighbor& rhs) {
+                if (lhs.r2 != rhs.r2) return lhs.r2 < rhs.r2;
+                return gas_ids[lhs.idx] < gas_ids[rhs.idx];
+            };
+
             if (neighbors.size() > target_ngb) {
-                std::nth_element(
-                    neighbors.begin(), neighbors.begin() + target_ngb,
-                    neighbors.end(),
-                    [](const GasNeighbor& lhs, const GasNeighbor& rhs) {
-                        return lhs.r2 < rhs.r2;
-                    });
+                std::nth_element(neighbors.begin(),
+                                 neighbors.begin() + target_ngb,
+                                 neighbors.end(), cmp_nb);
                 neighbors.resize(target_ngb);
             }
+            std::sort(neighbors.begin(), neighbors.end(), cmp_nb);
 
             double max_r2 = 0.0;
             for (const auto& nb : neighbors) {
@@ -363,13 +344,16 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                         p = 1.0;
                     }
 
-                    uint64_t seed_in = step_seed ^ static_cast<uint64_t>(s);
-                    uint64_t rng_state = splitmix64_next(seed_in);
+                    const uint64_t star_id = stars.id[s];
 
                     for (const auto& nb : neighbors) {
-                        if (p >= 1.0 || uniform01(rng_state) < p) {
-                            const int j = nb.idx;
-                            const size_t ju = static_cast<size_t>(j);
+                        const int j = nb.idx;
+                        const size_t ju = static_cast<size_t>(j);
+                        const double u_rand = RandomUtils::uniform01_from_hash(
+                            seed_u64, RandomUtils::SupernovaHeatDraw, star_id,
+                            gas_ids[ju]);
+
+                        if (p >= 1.0 || u_rand < p) {
                             const double m_j_post =
                                 gas.mass[j] +
                                 (do_mass_return ? nb.weight * dm_eject : 0.0);

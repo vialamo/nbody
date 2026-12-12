@@ -8,13 +8,11 @@
 
 StarParticleSystem::StarParticleSystem(const Config& config) {}
 
-void StarParticleSystem::add_particle(double px, double py, double pz,
-                                      double vx, double vy, double vz,
-                                      double ax, double ay, double az,
-                                      double apmx, double apmy, double apmz,
-                                      double m, double mfrac, double t,
-                                      uint64_t tstep, uint64_t tcurrent,
-                                      uint64_t tend, uint8_t active) {
+void StarParticleSystem::add_particle(
+    double px, double py, double pz, double vx, double vy, double vz, double ax,
+    double ay, double az, double apmx, double apmy, double apmz, double m,
+    double mfrac, double t, uint64_t tstep, uint64_t tcurrent, uint64_t tend,
+    uint8_t active, uint64_t gas_id) {
     add_base_particle(px, py, pz, vx, vy, vz, m, ax, ay, az, apmx, apmy, apmz,
                       tstep, tcurrent, tend, active);
 
@@ -22,6 +20,7 @@ void StarParticleSystem::add_particle(double px, double py, double pz,
     initial_mass.push_back(m);
     metal_frac.push_back(mfrac);
     has_exploded.push_back(0);
+    id.push_back(gas_id);
 }
 
 void StarParticleSystem::sort_spatially(const Vec3& domain_size) {
@@ -42,6 +41,7 @@ void StarParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
 
     // Integers & flags
     permute_array(has_exploded, scratch_uint8, sorted_indices);
+    permute_array(id, scratch_uint64, sorted_indices);
 }
 
 void StarParticleSystem::sync_and_activate(uint64_t ti_dt,

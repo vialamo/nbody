@@ -1,7 +1,9 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
-#include <random>
+#include <cstdint>
+#include <vector>
 
 struct Config;
 class GasParticleSystem;
@@ -21,9 +23,6 @@ class StellarFeedback {
                           const Config& config, double t, double a);
 
    private:
-    std::mt19937_64 rng;
-    std::uniform_real_distribution<double> uniform_dist{0.0, 1.0};
-
     struct ActiveStar {
         size_t idx;
         double dm_eject;
@@ -56,12 +55,11 @@ class StellarFeedback {
         double dk_rel =
             0.0;            // Relative KE sum: sum_s 0.5 * dm_s * |v_s - v_0|^2
         double dm_z = 0.0;  // Added metal mass
-        double dE_sn = 0.0;  // Added conserved SNII thermal energy
+        double dE_sn = 0.0; // Added conserved SNII thermal energy
         double pad = 0.0;
     };
 
-    // Persistent workspace avoids per-step heap allocations and full-array
-    // memsets
+    // Persistent workspace avoids per-step heap allocations
     struct FeedbackWorkspace {
         std::vector<ActiveStar> active_stars;
         std::vector<GasDelta> deltas;

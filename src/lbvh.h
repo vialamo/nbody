@@ -223,14 +223,12 @@ inline TreeVisitor traverse_tree(const BVHNode* bvh_nodes,
 
 class Workspace {
    public:
-#ifdef USE_GPU
     size_t current_padded_capacity = 0;
     uint64_t* d_padded_morton = nullptr;
     int* d_padded_indices = nullptr;
 
     size_t current_flags_capacity = 0;
     int* d_atomic_flags = nullptr;
-#endif
 
     Workspace() = default;
     ~Workspace();
@@ -239,7 +237,7 @@ class Workspace {
     Workspace& operator=(const Workspace&) = delete;
 };
 
-// Unified pointer-based builders (GPU when USE_GPU is defined, CPU otherwise)
+// Unified pointer-based builders
 void compute_morton_and_sort_indices(Workspace& workspace, size_t num_particles,
                                      const Vec3& domain_size,
                                      const double* pos_x, const double* pos_y,
@@ -251,5 +249,6 @@ void build_topology_and_aggregate(
     Workspace& workspace, size_t num_particles, const double* sorted_pos_x,
     const double* sorted_pos_y, const double* sorted_pos_z,
     const double* sorted_mass, const double* sorted_eps,
-    const uint64_t* morton_codes, BVHNode* bvh_nodes);
+    const uint64_t* morton_codes, BVHNode* bvh_nodes,
+    const double* sorted_h = nullptr);
 }  // namespace LBVH

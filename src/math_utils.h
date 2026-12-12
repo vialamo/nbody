@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -63,3 +64,36 @@ inline double min_periodic_dist_sq(double p, double min_b, double max_b,
 #if defined(USE_GPU) && defined(ENABLE_GPU_TARGET)
 #pragma omp end declare target
 #endif
+
+namespace RandomUtils {
+
+enum Stream : uint64_t {
+    StarFormationDraw = 0x53465F4452415730ULL,  // "SF_DRAW0"
+    SupernovaHeatDraw = 0x534E5F4845415431ULL   // "SN_HEAT1"
+};
+
+// Sebastiano Vigna's Bijective SplitMix64 finalizer
+inline uint64_t mix64(uint64_t x) noexcept {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+// Collision-free 4-key hash: (seed, stream, key_a, key_b)
+inline uint64_t hash_4x64(uint64_t seed, uint64_t stream, uint64_t key_a,
+                          uint64_t key_b) noexcept {
+    uint64_t h = mix64(seed ^ (stream * 0xD6E8FEB86659FD93ULL));
+    h = mix64(h ^ key_a);
+    h = mix64(h ^ key_b);
+    return h;
+}
+
+// Uniform double in [0, 1) with full 53-bit mantissa precision
+inline double uniform01_from_hash(uint64_t seed, uint64_t stream,
+                                  uint64_t key_a, uint64_t key_b) noexcept {
+    const uint64_t bits = hash_4x64(seed, stream, key_a, key_b);
+    return static_cast<double>(bits >> 11) * (1.0 / 9007199254740992.0);
+}
+
+}  // namespace RandomUtils

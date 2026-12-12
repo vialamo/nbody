@@ -70,6 +70,8 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     snap_total_energy.reserve(config.num_gas_particles);
     snap_pressure.reserve(config.num_gas_particles);
     snap_entropy.reserve(config.num_gas_particles);
+
+    id.reserve(config.num_gas_particles);
 }
 
 void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
@@ -132,6 +134,8 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     snap_total_energy.push_back(0.0);
     snap_pressure.push_back(0.0);
     snap_entropy.push_back(0.0);
+
+    id.push_back(next_id++);
 }
 
 void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
@@ -191,6 +195,7 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     // Integers & flags
     permute_array(changed_timestep, scratch_uint8, sorted_indices);
     permute_array(needs_wakeup, scratch_uint8, sorted_indices);
+    permute_array(id, scratch_uint64, sorted_indices);
 }
 
 void GasParticleSystem::build_lbvh(const Config& config) {
@@ -390,26 +395,49 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
 
 void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
                                                       const Config& config) {
-    if (!config.individual_particle_timesteps || ti_dt == 0) return;
+    if (!config.individual_particle_timesteps || ti_dt == 0 ||
+        num_particles == 0)
+        return;
 
-    // Enforce the timestep limiter on neighbors
-    // Saitoh & Makino (2009) Timestep Limiter
-    const std::vector<uint64_t> calc_ti_step = ti_step;
+    // Reuse ParticleBase scratch buffers to avoid heap allocations per sub-step
+    if (scratch_uint64.size() != num_particles) {
+        scratch_uint64.resize(num_particles);
+    }
+    if (scratch_uint8.size() != num_particles) {
+        scratch_uint8.resize(num_particles);
+    }
+
+    uint64_t* calc_ti_step = scratch_uint64.data();
+    uint8_t* was_changed = scratch_uint8.data();
 
     // The absolute maximum ti_step any particle can possibly have
     const uint64_t max_system_ti_step =
         static_cast<uint64_t>(config.fixed_dt / config.timebase_to_float);
+    const bool is_bootstrap = (ti_global_time == 0);
+    const uint64_t active_horizon = ti_global_time + ti_dt;
 
+    // Pre-pass: snapshot ti_step and changed_timestep before traversal
+#pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < num_particles; ++i) {
+        calc_ti_step[i] = ti_step[i];
+        if (is_bootstrap) {
+            was_changed[i] = 1;
+            changed_timestep[i] = 0;
+        } else if (changed_timestep[i] && ti_end[i] <= active_horizon) {
+            was_changed[i] = 1;
+            changed_timestep[i] = 0;
+        } else {
+            was_changed[i] = 0;
+        }
+    }
+
+    // Enforce the timestep limiter on neighbors
+    // Saitoh & Makino (2009) Timestep Limiter
 #pragma omp parallel for schedule(dynamic, 64)
     for (size_t i = 0; i < num_particles; ++i) {
         // Process only particles that will be active and changed their
         // timestep
-        if (ti_global_time > 0 &&
-            (!changed_timestep[i] || ti_end[i] > ti_global_time + ti_dt)) {
-            continue;
-        }
-
-        changed_timestep[i] = 0;
+        if (!was_changed[i]) continue;
 
         double search_sq = h[i] * h[i];
         double px = pos_x[i];
@@ -547,6 +575,7 @@ void GasParticleSystem::remove_particles(
         swap_and_pop(snap_pressure, idx, n);
         swap_and_pop(snap_entropy, idx, n);
         swap_and_pop(n_enc_final, idx, n);
+        swap_and_pop(id, idx, n);
 
         num_particles--;
     }

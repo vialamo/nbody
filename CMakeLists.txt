@@ -106,6 +106,7 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(SimulationCore PUBLIC 
         "-march=native"
+        "-fno-fast-math"
         "-fno-math-errno"
     )
 endif()
@@ -164,7 +165,7 @@ if(USE_GPU_OFFLOAD)
         set(NVC_ARCH "cc${COMPUTE_VERSION}")
         message(STATUS "Detected nvc++. Targeting NVIDIA GPU (OpenMP Offload): ${NVC_ARCH}")
         
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fast -mp=gpu -gpu=${NVC_ARCH} -Minfo=mp,accel")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -Kieee -mp=gpu -gpu=${NVC_ARCH} -Minfo=mp,accel")
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -mp=gpu -gpu=${NVC_ARCH}")
 
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
