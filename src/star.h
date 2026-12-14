@@ -13,15 +13,17 @@ class StarParticleSystem : public ParticleBase {
     std::vector<double> initial_mass;
     std::vector<double> metal_frac;
     std::vector<uint8_t> has_exploded;
+    std::vector<uint64_t> id;
 
     StarParticleSystem(const Config& config);
 
-    void build_lbvh(const Config& config);
+    void sort_spatially(const Vec3& domain_size);
 
     void add_particle(double px, double py, double pz, double vx, double vy,
-                      double vz, double ax, double ay, double az, double m,
-                      double metal_frac, double t, uint64_t ti_step,
-                      uint64_t ti_current, uint64_t ti_end, uint8_t active);
+                      double vz, double ax, double ay, double az, double apmx,
+                      double apmy, double apmz, double m, double metal_frac,
+                      double t, uint64_t ti_step, uint64_t ti_current,
+                      uint64_t ti_end, uint8_t active, uint64_t gas_id);
 
     void update_particle_timesteps(const Config& config,
                                    double softening_length,

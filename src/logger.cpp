@@ -171,7 +171,7 @@ void Logger::log(const Diagnostics& diag, const Config& conf) {
     std::cout << "    - Timestep (Macro): "
               << format_double(diag.dt_final, 1, true);
     if (conf.individual_particle_timesteps) {
-        std::cout << " | Particles/step: "
+        std::cout << "(" << diag.ti_dt_level << ") | Particles/step: "
                   << format_double(diag.percent_particles_updated, 1)
                   << "% | Wake: "
                   << format_double(diag.forced_wakeup_percent, 1, false)
@@ -192,11 +192,19 @@ void Logger::log(const Diagnostics& diag, const Config& conf) {
               << format_double(diag.get_average(TimerRegion::Hydro) * 1000.0, 0)
               << " | Cool: "
               << format_double(diag.get_average(TimerRegion::Cool) * 1000.0, 0)
+              << " | Stars: "
+              << format_double(diag.get_average(TimerRegion::Stars) * 1000.0, 0)
+              << "\n          | Timer: "
+              << format_double(diag.get_average(TimerRegion::Timer) * 1000.0, 0)
+              << " | Sync: "
+              << format_double(diag.get_average(TimerRegion::Sync) * 1000.0, 0)
               << " | Tree: "
               << format_double(diag.get_average(TimerRegion::Tree) * 1000.0, 0)
               << " | Dens: "
               << format_double(diag.get_average(TimerRegion::Density) * 1000.0,
                                0)
+              << " | KDK: "
+              << format_double(diag.get_average(TimerRegion::KDK) * 1000.0, 0)
               << "\n"
               << "    - I/O Spike: "
               << format_double(diag.get_io_time() * 1000.0, 0) << "\n";
@@ -215,6 +223,9 @@ void Logger::log(const Diagnostics& diag, const Config& conf) {
                   << " | Tree: "
                   << format_double(
                          diag.get_prof_average(GPUProfRegion::Tree) / 1000.0, 1)
+                  << " | Dens: "
+                  << format_double(
+                         diag.get_prof_average(GPUProfRegion::Dens) / 1000.0, 1)
                   << "\n";
     }
     std::cout << "-------------------------------------------------------------"
@@ -228,10 +239,6 @@ void Logger::log(const Diagnostics& diag, const Config& conf) {
     if (diag.h_non_converged_cases > 0) {
         std::cout << "  [WARNING] h non converged cases: "
                   << diag.h_non_converged_cases << "\n";
-    }
-    if (diag.not_enough_nbg_cases > 0) {
-        std::cout << "  [WARNING] Density: not enough neighbor cases: "
-                  << diag.not_enough_nbg_cases << "\n";
     }
     if (diag.riemann_failed_cases > 0) {
         std::cout << "  [WARNING] Riemann failed cases: "

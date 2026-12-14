@@ -43,6 +43,8 @@ double Diagnostics::get_average_overhead() const {
     double total_physics =
         get_average(TimerRegion::PM) + get_average(TimerRegion::PP) +
         get_average(TimerRegion::Hydro) + get_average(TimerRegion::Cool) +
+        get_average(TimerRegion::Stars) + get_average(TimerRegion::Timer) +
+        get_average(TimerRegion::Sync) + get_average(TimerRegion::KDK) +
         get_average(TimerRegion::Tree) + get_average(TimerRegion::Density);
     return get_average(TimerRegion::Step) - total_physics;
 }
@@ -161,7 +163,6 @@ void Diagnostics::compute_gas_metrics(const GasParticleSystem& gas,
     const size_t num_gas_particles = gas.num_particles;
     this->particles_at_min_dt = gas.diag.particles_at_min_dt;
     this->h_non_converged_cases = gas.diag.non_converged_h;
-    this->not_enough_nbg_cases = gas.diag.not_enough_neighbors;
     this->sph_fallback_cases = gas.diag.sph_fallback;
     this->riemann_failed_cases = gas.diag.riemann_failed;
 
@@ -209,6 +210,8 @@ void Diagnostics::update_physics(const SimState& state, const TimestepInfo& ts,
     this->dt_cool = ts.dt_cool;
     this->dt_final = ts.dt_macro;
     this->softening_length = state.gravity.softening_length;
+    this->ti_dt_level =
+        TimeConstants::MAX_TIMESTEP_BIN_DEPTH - log2(ts.ti_macro);
 
     compute_collisionless_metrics(state.dm.const_view(), dm_metrics);
     compute_collisionless_metrics(state.stars.const_view(), star_metrics);

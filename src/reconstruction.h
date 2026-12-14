@@ -18,6 +18,7 @@ struct FluidStateArrays {
     const double* pressure;
     const double* h;
     const double* cond_num;
+    const double* omega;
 };
 
 struct ParticleState {

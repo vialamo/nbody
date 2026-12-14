@@ -101,7 +101,7 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
         gas.pos_x.data(),      gas.pos_y.data(),      gas.pos_z.data(),
         gas.vel_x_pred.data(), gas.vel_y_pred.data(), gas.vel_z_pred.data(),
         gas.mass.data(),       gas.rho.data(),        gas.pressure_pred.data(),
-        gas.h.data(),          gas.cond_num.data()};
+        gas.h.data(),          gas.cond_num.data(),   gas.omega.data()};
 
 #pragma omp parallel reduction(+ : step_ill_conditioned)
     {

@@ -7,7 +7,7 @@
 #include "config.h"
 
 DMParticleSystem::DMParticleSystem(const Config& config) {
-    reserve_base(config.num_dm_particles);
+    reserve_base(config.num_dm_particles, /*reserve_bvh=*/false);
 
     h.reserve(config.num_dm_particles);
     rho.reserve(config.num_dm_particles);
@@ -16,11 +16,17 @@ DMParticleSystem::DMParticleSystem(const Config& config) {
 
 void DMParticleSystem::add_particle(double px, double py, double pz, double vx,
                                     double vy, double vz, double m) {
-    add_base_particle(px, py, pz, vx, vy, vz, 0, 0, 0, m);
+    add_base_particle(px, py, pz, vx, vy, vz, m);
 
     h.push_back(0.05);
     rho.push_back(0.0);
     omega.push_back(1.0);
+}
+
+void DMParticleSystem::sort_spatially(const Vec3& domain_size) {
+    if (compute_morton_order(domain_size)) {
+        sort_arrays(sorted_indices);
+    }
 }
 
 void DMParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
@@ -34,29 +40,15 @@ void DMParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(omega, scratch_double, sorted_indices);
 }
 
-void DMParticleSystem::build_lbvh(const Config& config) {
-    if (num_particles == 0) return;
-
-    // Generate Morton codes
-    LBVH::compute_morton_and_sort_indices(num_particles, config.domain_size,
-                                          pos_x, pos_y, pos_z, morton_codes,
-                                          sorted_indices);
-
-    // Shuffle the DM arrays
-    sort_arrays(sorted_indices);
-
-    // Build topology (Passing nullptr for 'h' since DM doesn't use it)
-    LBVH::build_topology_and_aggregate(num_particles, pos_x, pos_y, pos_z, mass,
-                                       nullptr, morton_codes, bvh_nodes);
-}
-
 void DMParticleSystem::sync_and_activate(uint64_t ti_dt, const Config& config) {
     if (!config.individual_particle_timesteps) {
         ti_global_time += ti_dt;
+        active_indices.clear();
         for (size_t i = 0; i < num_particles; ++i) {
             is_active[i] = 1;
             ti_step[i] = ti_dt;
             ti_end[i] = ti_global_time;
+            active_indices.push_back(i);
         }
         return;
     }

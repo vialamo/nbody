@@ -3,7 +3,7 @@
 
 ## Overview
 
-This document describes a cosmological hydrodynamics code written in C++17, using OpenMP for CPU multithreading and GPU target offloading. It combines a hybrid TreePM gravity solver with a Meshless Finite Mass (MFM) hydrodynamics scheme. The code supports flat $\Lambda$CDM and Einstein-de Sitter cosmologies, hierarchical individual particle timesteps, tabulated radiative cooling, and subgrid models for dense gas, star formation, and Type II supernova feedback. This document outlines the software architecture, numerical methods, configuration, and tests.
+This document describes a cosmological hydrodynamics code written in C++17, using OpenMP for CPU multithreading and GPU target offloading. It combines a hybrid TreePM gravity solver with a Meshless Finite Mass (MFM) hydrodynamics scheme. The code supports flat $\Lambda$CDM and Einstein-de Sitter cosmologies, hierarchical individual particle timesteps, tabulated radiative cooling, and subgrid models for dense gas and star formation and feedback. This document outlines the software architecture, numerical methods, configuration, and tests.
 
 
 
@@ -11,7 +11,7 @@ This document describes a cosmological hydrodynamics code written in C++17, usin
 
 The code has been developed as a testbed for evaluating alternative algorithms on heterogeneous hardware. We use a TreePM gravity split using a Barnes–Hut LBVH tree—a flat, cache-coherent tree structure (Lauterbach et al. 2009; Karras 2012)—combined with the MFM hydrodynamics scheme of Hopkins (2015). The code supports GPU execution of the LBVH construction and short-range TreePM gravity kernel via OpenMP, enabling portability across vendor GPU backends, as well as concurrent CPU hydrodynamics and GPU gravity execution.
 
-This document is organized as follows. Section 2 describes the overall code architecture. Section 3 covers the cosmological framework and unit system. Section 4 describes initial conditions generation. Sections 5 and 6 detail the gravity and LBVH tree solvers. Section 7 covers MFM hydrodynamics. Section 8 addresses thermodynamics, the dual-energy formalism, and the effective equation of state. Section 9 covers radiative cooling. Section 10 describes star formation, supernova feedback, and metal enrichment. Section 11 describes the time integration scheme. Section 12 presents code validation tests. Section 13 discusses performance. Section 14 covers data output.
+This document is organized as follows. Section 2 describes the overall code architecture. Section 3 covers the cosmological framework and unit system. Section 4 describes initial conditions generation. Sections 5 and 6 detail the gravity and LBVH tree solvers. Section 7 covers MFM hydrodynamics. Section 8 addresses thermodynamics, the dual-energy formalism, and the effective equation of state. Section 9 covers radiative cooling. Section 10 describes star formation, feedback, and metal enrichment. Section 11 describes the time integration scheme. Section 12 presents code validation tests. Section 13 discusses performance. Section 14 covers data output.
 
 
 
@@ -52,7 +52,7 @@ while (a < a_end) {
     metal diffusion) & short-range TreePM gravity (overlapped on GPU)
     9. Kick 2          (half-step gravity + hydro/diffusion impulses + DEF/entropy switch)
     10. Apply radiative cooling
-    11. Evaluate stochastic star formation & SNII feedback / metal enrichment
+    11. Evaluate stochastic star formation & feedback / metal enrichment
     12. Assign new particle timesteps
     13. Output snapshots / diagnostics
 }
@@ -133,31 +133,45 @@ $$\sigma_8^2 = \frac{1}{2\pi^2}\int_0^\infty P(k)\, W^2(kR_8)\, k^2\, dk, \qquad
 
 where $W(x) = 3(\sin x - x\cos x)/x^3$ is the spherical top-hat window function.
 
-### 4.2 Linear Growth Factor
+### 4.2 First- and Second-Order Growth Factors
 
-The present-day linear growth suppression factor $g_1(\Omega_{m,0})$ is computed using the Carroll, Press & Turner (1992) fitting formula:
+The linear growth suppression factor $g(\Omega_m, \Omega_\Lambda) \equiv D_1(a)/a$ is evaluated using the Carroll, Press & Turner (1992) fitting formula:
 
-$$g_1(\Omega_m) \approx \frac{5\Omega_m}{2}\left[\Omega_m^{4/7} - \Omega_\Lambda + \left(1+\frac{\Omega_m}{2}\right)\left(1+\frac{\Omega_\Lambda}{70}\right)\right]^{-1}.$$
+$$g(\Omega_m, \Omega_\Lambda) \approx \frac{5\Omega_m}{2}\left[\Omega_m^{4/7} - \Omega_\Lambda + \left(1+\frac{\Omega_m}{2}\right)\left(1+\frac{\Omega_\Lambda}{70}\right)\right]^{-1}.$$
 
-Because cosmological runs start in the matter-dominated era where $g_1(\Omega_m(a_\mathrm{start})) \approx 1$, the code scales the present-day displacement field back to the starting epoch via $D_1(a_\mathrm{start}) = a_\mathrm{start} / g_1(\Omega_{m,0})$. The logarithmic growth rate used for initial velocities is approximated by the Peebles (1980) formula
+From the Friedmann equation, $E^2(a) \equiv H^2(a)/H_0^2 = \Omega_{m,0} a^{-3} + \Omega_{k,0} a^{-2} + \Omega_{\Lambda,0}$ (with $\Omega_{k,0} = 1 - \Omega_{m,0} - \Omega_{\Lambda,0}$), giving the epoch-dependent density parameters $\Omega_m(a) = \Omega_{m,0} a^{-3} / E^2(a)$ and $\Omega_\Lambda(a) = \Omega_{\Lambda,0} / E^2(a)$. Evaluating $g$ at $a = a_\mathrm{start}$ and $a = 1$ yields the normalized linear growth factor $D_1(a)$ and, via the Bouchet et al. (1995) fit, the second-order growth factor $D_2(a)$:
 
-$$f \equiv \frac{d\ln D_1}{d\ln a} \approx \Omega_m(a)^{0.55}, \qquad \Omega_m(a) = \frac{\Omega_m}{\Omega_m + \Omega_\Lambda a^3}.$$
+$$D_1(a) = a\,\frac{g(\Omega_m(a), \Omega_\Lambda(a))}{g(\Omega_{m,0}, \Omega_{\Lambda,0})}, \qquad D_2(a) = \frac{3}{7}\,D_1^2(a)\,\Omega_m(a)^{-1/143}.$$
 
-### 4.3 Zel'dovich Approximation (1LPT)
+The corresponding first and second-order logarithmic growth rates $f_n \equiv d\ln D_n / d\ln a$ are approximated as (Peebles 1980; Bouchet et al. 1995)
 
-Particle positions and velocities are initialized using the Zel'dovich approximation (Zel'dovich 1970), i.e., first-order Lagrangian Perturbation Theory (1LPT). Given a Lagrangian coordinate $\mathbf{q}$, the perturbed comoving position at scale factor $a$ is
+$$f_1(a) \approx \Omega_m(a)^{0.55}, \qquad f_2(a) \approx 2\,\Omega_m(a)^{6/11}.$$
 
-$$\mathbf{x}(\mathbf{q}, a) = \mathbf{q} + \mathbf{d}(\mathbf{q}, a), \qquad \mathbf{d}(\mathbf{q}, a) = -D_1(a)\,\nabla_q \Phi(\mathbf{q}),$$
+### 4.3 Second-Order Lagrangian Perturbation Theory (2LPT)
 
-where $\Phi(\mathbf{q})$ is the displacement potential satisfying $\nabla^2\Phi = \delta$. In Fourier space the displacement is
+Particle positions and velocities are initialized using Second-Order Lagrangian Perturbation Theory (2LPT; Bouchet et al. 1995; Crocce, Pueblas & Scoccimarro 2006). Given an unperturbed Lagrangian coordinate $\mathbf{q}$, the comoving position and peculiar velocity at scale factor $a$ are
 
-$$\tilde{\mathbf{d}}(\mathbf{k}) = -i\frac{\mathbf{k}}{k^2}\,\tilde{\delta}(\mathbf{k}),$$
+$$\mathbf{x}(\mathbf{q}, a) = \mathbf{q} + D_1(a)\,\mathbf{\psi}^{(1)}(\mathbf{q}) + D_2(a)\,\mathbf{\psi}^{(2)}(\mathbf{q}),$$
 
-and the comoving velocity field is
+$$\mathbf{v}(\mathbf{q}, a) = H(a)\,\left[f_1(a)\,D_1(a)\,\mathbf{\psi}^{(1)}(\mathbf{q}) + f_2(a)\,D_2(a)\,\mathbf{\psi}^{(2)}(\mathbf{q})\right],$$
 
-$$\mathbf{v}(\mathbf{q}, a) = H(a)\, f(a)\, \mathbf{d}(\mathbf{q}, a).$$
+where the first and second-order spatial displacement fields derive from scalar potentials via $\mathbf{\psi}^{(1)} = -\nabla_{\mathbf{q}}\phi^{(1)}$ and $\mathbf{\psi}^{(2)} = -\nabla_{\mathbf{q}}\phi^{(2)}$.
 
-A real-space Gaussian white-noise field is generated on the mesh, transformed to Fourier space via an FFT, scaled by $\sqrt{P(k)}$, deconvolved by the CIC interpolation window ($\mathrm{sinc}^{-2}$ per dimension), transformed back to real space, and interpolated to particle positions using CIC.
+The first-order potential satisfies $\nabla_{\mathbf{q}}^2 \phi^{(1)}(\mathbf{q}) = \delta_{1,0}(\mathbf{q})$ ($\tilde{\phi}^{(1)}(\mathbf{k}) = -\tilde{\delta}_{1,0}(\mathbf{k})/k^2$), where $\delta_{1,0}$ is the linear density contrast linearly extrapolated to $z = 0$. The second-order potential satisfies the Poisson equation $\nabla_{\mathbf{q}}^2 \phi^{(2)}(\mathbf{q}) = s_2(\mathbf{q})$, sourced by the quadratic Hessian invariant of $\phi^{(1)}$:
+
+$$s_2(\mathbf{q}) = \left(\phi^{(1)}_{,xx}\phi^{(1)}_{,yy} + \phi^{(1)}_{,xx}\phi^{(1)}_{,zz} + \phi^{(1)}_{,yy}\phi^{(1)}_{,zz}\right) - \left([\phi^{(1)}_{,xy}]^2 + [\phi^{(1)}_{,xz}]^2 + [\phi^{(1)}_{,yz}]^2\right),$$
+
+where $\phi^{(1)}_{,\alpha\beta} \equiv \partial^2 \phi^{(1)} / \partial q_\alpha \partial q_\beta$.
+
+**Spectral pipeline.** First, a Gaussian white-noise field is generated in real space on the $M^3$ mesh, transformed to Fourier space via an FFT, normalized by $1/M^3$, and scaled by $\sqrt{P(k)}$ to form $\tilde{\phi}^{(1)}(\mathbf{k})$. Modes on the Nyquist planes (the highest-frequency grid boundaries) are zeroed so that spatial derivatives preserve conjugate symmetry, $\tilde{f}(-\mathbf{k}) = \tilde{f}^*(\mathbf{k})$, ensuring real inverse transforms.
+
+Next, the six symmetric Hessian components $-k_\alpha k_\beta \tilde{\phi}^{(1)}(\mathbf{k})$ are transformed to real space to form $s_2(\mathbf{q})$. Because multiplying two fields creates sum frequencies above the grid limit that would otherwise wrap around onto lower frequencies (*quadratic aliasing*), the Hessian modes are embedded into a temporary, zero-padded mesh $3/2$ times larger per axis (*Orszag $3/2$ de-aliasing*). After accumulating $s_2(\mathbf{q})$ on this finer grid and transforming back, only the original $M^3$ frequency band is retained—discarding the outer padding band—to solve $\tilde{\phi}^{(2)}(\mathbf{k}) = -\tilde{s}_2(\mathbf{k})/k^2$.
+
+Finally, the first and second-order potentials are combined into total displacement and velocity potentials,
+
+$$\tilde{\phi}_\mathrm{disp}(\mathbf{k}) = \frac{D_1 \tilde{\phi}^{(1)}(\mathbf{k}) + D_2 \tilde{\phi}^{(2)}(\mathbf{k})}{W_\mathrm{CIC}(\mathbf{k})}, \qquad \tilde{\phi}_\mathrm{vel}(\mathbf{k}) = \frac{f_1 D_1 \tilde{\phi}^{(1)}(\mathbf{k}) + f_2 D_2 \tilde{\phi}^{(2)}(\mathbf{k})}{W_\mathrm{CIC}(\mathbf{k})},$$
+
+applying the CIC interpolation deconvolution ($W_\mathrm{CIC} = \mathrm{sinc}^2$ per axis) after $s_2(\mathbf{q})$ is formed. Finally, multiplying by $-i\mathbf{k}$ and inverse-transforming yields the six real-space displacement and velocity-displacement grids, which are trilinearly interpolated (CIC) to the unperturbed particle coordinates.
 
 
 ## 5. Gravity Solver
@@ -190,6 +204,8 @@ The $\mathbf{k} = \mathbf{0}$ mode is set to zero (periodic boundaries, zero mea
 $$\mathbf{g}(\mathbf{x}_i) = -\frac{1}{a^3\,\Delta x}\left[\frac{2}{3}\left(\phi_{+1}-\phi_{-1}\right) - \frac{1}{12}\left(\phi_{+2}-\phi_{-2}\right)\right]\hat{\mathbf{e}},$$
 
 applied independently along each axis. The acceleration is then interpolated back to particle positions using the cached CIC weights.
+
+**Sub-stepped PM cadence.** Because the Gaussian-smoothed long-range field varies on much longer timescales than the short-range PP forces, the PM solver is not evaluated on every micro-step when individual particle timesteps are enabled. Instead, the PM grid is updated only on integer timestamps aligned with $\Delta t_{\mathrm{PM}} = \mathrm{TIMEBASE} / 2^{\texttt{pm\_max\_bin\_depth}}$, refreshing the cached long-range acceleration $\mathbf{a}_{\mathrm{PM}}$ for all particles. On intermediate micro-steps, the PM calculation is skipped and active particles are seeded with their cached $\mathbf{a}_{\mathrm{PM}}$.
 
 ### 5.3 Short-Range Tree Force
 
@@ -460,11 +476,11 @@ Eligible particles form stars at a rate $\dot{\rho}_* = c_*\,\rho / t_\mathrm{dy
 
 $$p_* = 1 - \exp\!\left(-c_*\,\frac{\Delta t}{t_\mathrm{dyn}}\right).$$
 
-When a random number $r \in [0, 1)$ drawn from a uniform distribution satisfies $r < p_*$, the entire gas particle is converted into a fixed-mass star particle inheriting its position, velocity, mass, and metallicity $Z_* = Z_\mathrm{gas}$, and the transferred kinetic and thermal energies are recorded in the global energy budget.
+When a random number $r \in [0, 1)$ drawn from a uniform distribution satisfies $r < p_*$, the entire gas particle is converted into a fixed-mass star particle inheriting its position, velocity, mass, and metallicity $Z_* = Z_\mathrm{gas}$, and its removed thermal energy is recorded in the global energy budget.
 
 ### 10.2 Stochastic Thermal Supernova Feedback
 
-Type II supernova (SNII) feedback is modeled using the stochastic thermal heating scheme of Dalla Vecchia & Schaye (2012), which mitigates numerical overcooling by concentrating energy into a small number of neighbors with a fixed temperature jump $\Delta T$ (default $10^{7.5}\;\mathrm{K}$).
+Type II supernova (SNII) feedback is modeled using the stochastic thermal heating scheme of Dalla Vecchia & Schaye (2012), which concentrates the energy into a small number of neighbors with a fixed temperature jump $\Delta T$ (default $10^{7.5}\;\mathrm{K}$). Spreading the energy uniformly across all neighbors would instead produce modest temperature increases, causing the injected heat to be radiated away before pressure forces can convert it into outward kinetic energy.
 
 When a star particle reaches age $t_\mathrm{SN} = 30\;\mathrm{Myr}$, its total available SNII energy is
 
@@ -474,15 +490,31 @@ where $f_\mathrm{th}$ is the thermal coupling efficiency (default $1.0$), $m_{*,
 
 $$p_\mathrm{heat} = \frac{E_\mathrm{SN}}{\Delta u_\mathrm{heat}\, M_\mathrm{ngb}},$$
 
-where $\Delta u_\mathrm{heat}$ is the specific internal energy jump corresponding to $\Delta T$ assuming fully ionized gas ($\mu = 0.6$). Each neighbor is stochastically heated by $\Delta u_\mathrm{heat}$ with probability $p_\mathrm{heat}$, ensuring that the expectation value of the injected energy equals $E_\mathrm{SN}$.
+where $\Delta u_\mathrm{heat}$ is the specific internal energy jump corresponding to $\Delta T$ assuming fully ionized gas ($\mu = 0.6$). Each neighbor is stochastically heated by $\Delta u_\mathrm{heat}$ with probability $p_\mathrm{heat}$ (if $p_\mathrm{heat} > 1$, all neighbors are heated with a scaled jump $p_\mathrm{heat}\,\Delta u_\mathrm{heat}$), ensuring that the expectation value of the injected energy equals $E_\mathrm{SN}$.
 
-### 10.3 Metal Enrichment
+### 10.3 Stellar Mass Return and Metal Enrichment
 
-At the same SNII explosion epoch ($t_\mathrm{SN} = 30\;\mathrm{Myr}$), each star particle releases a newly synthesized metal mass $\Delta M_Z = y_\mathrm{SNII}\, m_{*,0}$, where $y_\mathrm{SNII} = 0.025$ is the effective net SNII metal yield for a Chabrier IMF. Because star and gas particle masses are held fixed (no stellar mass return), $\Delta M_Z$ is distributed smoothly across all $N_\mathrm{ngb}$ sampled gas neighbors in proportion to their mass, giving each neighbor a uniform metallicity increment
+Aging star particles continuously recycle mass and metals back into the surrounding ISM using the Leitner & Kravtsov (2011) analytical cumulative mass-loss fit for a Chabrier IMF. For a star particle of age $\tau > t_0$, the cumulative fraction of initial mass returned is
 
-$$\Delta Z = \frac{y_\mathrm{SNII}\, m_{*,0}}{\sum_j m_j},$$
+$$f_\mathrm{loss}(\tau) = \min\!\left[f_\mathrm{max},\; f_0 \ln\!\left(\frac{\tau - t_0}{\lambda} + 1\right)\right],$$
 
-which strictly conserves total metal mass ($\sum_j m_j \Delta Z = \Delta M_Z$). Newly enriched gas immediately couples to the tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
+with default parameters $f_0 = 0.046$, $\lambda = 0.276\;\mathrm{Myr}$, main-sequence turnoff onset $t_0 = 3.0\;\mathrm{Myr}$, and cap $f_\mathrm{max} = 0.50$. Given the target remaining mass $m_\mathrm{target} = m_{*,0}[1 - f_\mathrm{loss}(\tau)]$, the available ejecta $\Delta M_\mathrm{ej} = m_* - m_\mathrm{target}$ is deposited whenever either the SNII burst fires or an active star accumulates at least $0.5\%$ of $m_{*,0}$ in pending mass loss.
+
+**Conserved kernel-weighted deposition.** Each gas particle $j$ of the $N_\mathrm{ngb}$ nearest neighbors is assigned a normalized cubic-spline weight $w_j = W(r_j, h_\mathrm{kern}) / \sum_k W(r_k, h_\mathrm{kern})$ with support radius $h_\mathrm{kern} = 1.05\,\max_k r_k$, receiving mass $\Delta m_j = w_j \Delta M_\mathrm{ej}$. Mixing ejecta at stellar velocity $\mathbf{v}_*$ into gas particle $j$ updates mass, velocity, and specific internal energy via
+
+$$m_j' = m_j + \Delta m_j, \qquad \mathbf{v}_j' = \frac{m_j \mathbf{v}_j + \Delta m_j \mathbf{v}_*}{m_j'}, \qquad u_j' = \frac{m_j u_j + \frac{1}{2}\dfrac{m_j \Delta m_j}{m_j'}|\mathbf{v}_* - \mathbf{v}_j|^2}{m_j'},$$
+
+where the relative kinetic energy lost in the inelastic velocity mixing thermalizes directly into $u_j'$. This conserves total mass, linear momentum, and total energy across the star–gas system. Density is scaled proportionally ($\rho_j' = \rho_j\, m_j'/m_j$) so the MFM effective volume $V_j = m_j/\rho_j$ remains invariant until the next density pass.
+
+**Metal enrichment.** Each mass-return or SNII event ejects a total metal mass
+
+$$\Delta M_{Z,\mathrm{tot}} = Z_*\,\Delta M_\mathrm{ej} + \Delta M_{Z,\mathrm{new}},$$
+
+combining recycled metals already locked in the stellar envelope ($Z_*$) with newly synthesized metals: $y_\mathrm{SNII}\,m_{*,0}(1 - Z_*)$ released once at $t_\mathrm{SN}$ (default $y_\mathrm{SNII} = 0.025$) and $y_\mathrm{AGB}\,\Delta M_\mathrm{ej}(1 - Z_*)$ released continuously during the post-SNII AGB/Type Ia phase (Asymptotic Giant Branch—the late evolutionary stage of low and intermediate-mass stars) (default $y_\mathrm{AGB} = 0.01$). Each neighbor's metallicity updates conservatively as
+
+$$Z_j' = \frac{m_j Z_j + w_j \Delta M_{Z,\mathrm{tot}}}{m_j'}.$$
+
+Newly enriched gas immediately couples to the tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
 
 
 ## 11. Time Integration
@@ -496,7 +528,7 @@ The code uses a second-order Kick-Drift-Kick (KDK) leapfrog integrator. For a st
 3. **Force & Flux Evaluation:** Updates cosmology, rebuilds LBVH trees, computes PM gravity, solves gas densities and smoothing lengths, predicts gas velocities and adiabatic pressures to the current global time, computes MFM gradients and Riemann impulses, and evaluates short-range TreePM gravity.
 4. **Kick 2:** Advances particle velocities by $\Delta t/2$ using the new gravitational accelerations, applies the accumulated hydrodynamic and metal-diffusion impulses to gas particles, applies Hubble drag and expansion cooling, and performs DEF/entropy arbitration.
 5. **Cooling:** Applies implicit radiative cooling to active gas particles.
-6. **Star Formation & Feedback:** Evaluates stochastic star formation on active gas particles and triggers Type II supernova thermal feedback and metal enrichment for eligible star particles.
+6. **Star Formation & Feedback:** Evaluates stochastic star formation on active gas particles and triggers feedback and metal enrichment for eligible star particles.
 
 
 ### 11.2 Individual Particle Timesteps
@@ -650,9 +682,11 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 - Bardeen, J. M., Bond, J. R., Kaiser, N. & Szalay, A. S. 1986, ApJ, 304, 15 (BBKS)
 - Barnes, J. & Hut, P. 1986, Nature, 324, 446
 - Barth, T. J. & Jespersen, D. C. 1989, AIAA Paper 89-0366
+- Bouchet, F. R., Colombi, S., Hivon, E. & Juszkiewicz, R. 1995, A&A, 296, 575
 - Bryan, G. L. et al. 1995, Computer Physics Communications, 89, 149
 - Bryan, G. L. et al. 2014, ApJS, 211, 19 (Enzo)
 - Carroll, S. M., Press, W. H. & Turner, E. L. 1992, ARA&A, 30, 499
+- Crocce, M., Pueblas, S. & Scoccimarro, R. 2006, MNRAS, 373, 369
 - Dalla Vecchia, C. & Schaye, J. 2012, MNRAS, 426, 140
 - Einfeldt, B. 1988, SIAM J. Numer. Anal., 25, 294
 - Evrard, A. E. 1988, MNRAS, 235, 911
@@ -667,6 +701,7 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 - Hopkins, P. F. et al. 2018, MNRAS, 480, 800 (FIRE-2)
 - Karras, T. 2012, Proc. High Performance Graphics (HPG 2012), 29–37
 - Lauterbach, C. et al. 2009, Computer Graphics Forum, 28, 1427
+- Leitner, S. N. & Kravtsov, A. V. 2011, ApJ, 734, 48
 - McNally, C. P., Lyra, W. & Passy, J.-C. 2012, ApJS, 201, 18
 - Monaghan, J. J. 1992, ARA&A, 30, 543
 - Peebles, P. J. E. 1980, The Large-Scale Structure of the Universe, Princeton Univ. Press

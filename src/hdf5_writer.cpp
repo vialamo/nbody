@@ -250,6 +250,20 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
                             config.sn_mu_ionized);
             set_attr_double(config_group, "sn_metal_yield",
                             config.sn_metal_yield);
+            set_attr_bool(config_group, "enable_stellar_mass_return",
+                          config.enable_stellar_mass_return);
+            set_attr_double(config_group, "stellar_mass_return_f0",
+                            config.stellar_mass_return_f0);
+            set_attr_double(config_group, "stellar_mass_return_lambda_myr",
+                            config.stellar_mass_return_lambda_myr);
+            set_attr_double(config_group, "stellar_mass_return_t0_myr",
+                            config.stellar_mass_return_t0_myr);
+            set_attr_double(config_group, "stellar_mass_return_max_frac",
+                            config.stellar_mass_return_max_frac);
+            set_attr_double(config_group, "stellar_mass_return_min_step_frac",
+                            config.stellar_mass_return_min_step_frac);
+            set_attr_double(config_group, "agb_metal_yield",
+                            config.agb_metal_yield);
 
             // [time]
             set_attr_double(config_group, "max_dt_dynamical_factor",
@@ -381,6 +395,8 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
                                 stars.budget.gravitational_work);
                 set_attr_double(stars_group, "cumulative_expansion_work",
                                 stars.budget.expansion_work);
+                set_attr_double(stars_group, "cumulative_sf_ke_transfer",
+                                stars.budget.sf_ke_transfer);
 
                 write_particle_vec(stars_group, "position_x", stars.pos_x);
                 write_particle_vec(stars_group, "position_y", stars.pos_y);

@@ -109,6 +109,8 @@ void Config::compute_derived_data() {
     // Snap to the nearest lower power of 2
     fixed_dt = std::pow(2.0, std::floor(std::log2(raw_fixed_dt)));
     timebase_to_float = fixed_dt / static_cast<double>(TimeConstants::TIMEBASE);
+    ti_pm_step = TimeConstants::TIMEBASE >> pm_max_bin_depth;
+    if (ti_pm_step == 0) ti_pm_step = 1;
 
     double total_gas_mass = total_mass * (omega_baryon / omega_m);
     mean_gas_density_code =
@@ -159,6 +161,8 @@ void Config::load(const std::string& filename) {
                                                 pm_smoothing_cells);
     tree_opening_angle = config_file.get_double("gravity", "tree_opening_angle",
                                                 tree_opening_angle);
+    pm_max_bin_depth =
+        config_file.get_int("gravity", "pm_max_bin_depth", pm_max_bin_depth);
 
     std::string ics_str = config_file.get(
         "initial_conditions", "setup", InitialConfig::to_string(initial_setup));
@@ -258,6 +262,23 @@ void Config::load(const std::string& filename) {
     sn_metal_yield =
         config_file.get_double("stars", "sn_metal_yield", sn_metal_yield);
 
+    enable_stellar_mass_return = config_file.get_bool(
+        "stars", "enable_stellar_mass_return", enable_stellar_mass_return);
+    stellar_mass_return_f0 = config_file.get_double(
+        "stars", "stellar_mass_return_f0", stellar_mass_return_f0);
+    stellar_mass_return_lambda_myr =
+        config_file.get_double("stars", "stellar_mass_return_lambda_myr",
+                               stellar_mass_return_lambda_myr);
+    stellar_mass_return_t0_myr = config_file.get_double(
+        "stars", "stellar_mass_return_t0_myr", stellar_mass_return_t0_myr);
+    stellar_mass_return_max_frac = config_file.get_double(
+        "stars", "stellar_mass_return_max_frac", stellar_mass_return_max_frac);
+    stellar_mass_return_min_step_frac =
+        config_file.get_double("stars", "stellar_mass_return_min_step_frac",
+                               stellar_mass_return_min_step_frac);
+    agb_metal_yield =
+        config_file.get_double("stars", "agb_metal_yield", agb_metal_yield);
+
     max_dt_dynamical_factor = config_file.get_double(
         "time", "max_dt_dynamical_factor", max_dt_dynamical_factor);
     a_start = config_file.get_double("time", "a_start", a_start);
@@ -303,6 +324,21 @@ void Config::load(const std::string& filename) {
         throw std::runtime_error(
             "Error: num_dm_particles_1d and num_gas_particles_1d must be zero "
             "or greater, and both can't be zero.");
+    }
+    if (pm_max_bin_depth < 0 ||
+        pm_max_bin_depth > TimeConstants::MAX_TIMESTEP_BIN_DEPTH) {
+        throw std::runtime_error(
+            "Error: pm_max_bin_depth must be between 0 and "
+            "MAX_TIMESTEP_BIN_DEPTH.");
+    }
+    if (stellar_mass_return_max_frac < 0.0 ||
+        stellar_mass_return_max_frac >= 1.0) {
+        throw std::runtime_error(
+            "Error: stellar_mass_return_max_frac must be in [0.0, 1.0).");
+    }
+    if (stellar_mass_return_lambda_myr <= 0.0) {
+        throw std::runtime_error(
+            "Error: stellar_mass_return_lambda_myr must be > 0.");
     }
 
     compute_derived_data();

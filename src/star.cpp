@@ -8,19 +8,25 @@
 
 StarParticleSystem::StarParticleSystem(const Config& config) {}
 
-void StarParticleSystem::add_particle(double px, double py, double pz,
-                                      double vx, double vy, double vz,
-                                      double ax, double ay, double az, double m,
-                                      double mfrac, double t, uint64_t tstep,
-                                      uint64_t tcurrent, uint64_t tend,
-                                      uint8_t active) {
-    add_base_particle(px, py, pz, vx, vy, vz, ax, ay, az, m, tstep, tcurrent,
-                      tend, active);
+void StarParticleSystem::add_particle(
+    double px, double py, double pz, double vx, double vy, double vz, double ax,
+    double ay, double az, double apmx, double apmy, double apmz, double m,
+    double mfrac, double t, uint64_t tstep, uint64_t tcurrent, uint64_t tend,
+    uint8_t active, uint64_t gas_id) {
+    add_base_particle(px, py, pz, vx, vy, vz, m, ax, ay, az, apmx, apmy, apmz,
+                      tstep, tcurrent, tend, active);
 
     birth_time.push_back(t);
     initial_mass.push_back(m);
     metal_frac.push_back(mfrac);
     has_exploded.push_back(0);
+    id.push_back(gas_id);
+}
+
+void StarParticleSystem::sort_spatially(const Vec3& domain_size) {
+    if (compute_morton_order(domain_size)) {
+        sort_arrays(sorted_indices);
+    }
 }
 
 void StarParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
@@ -35,32 +41,19 @@ void StarParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
 
     // Integers & flags
     permute_array(has_exploded, scratch_uint8, sorted_indices);
-}
-
-void StarParticleSystem::build_lbvh(const Config& config) {
-    if (num_particles == 0) return;
-
-    // Generate Morton codes
-    LBVH::compute_morton_and_sort_indices(num_particles, config.domain_size,
-                                          pos_x, pos_y, pos_z, morton_codes,
-                                          sorted_indices);
-
-    // Shuffle the DM arrays
-    sort_arrays(sorted_indices);
-
-    // Build topology (Passing nullptr for 'h' since DM doesn't use it)
-    LBVH::build_topology_and_aggregate(num_particles, pos_x, pos_y, pos_z, mass,
-                                       nullptr, morton_codes, bvh_nodes);
+    permute_array(id, scratch_uint64, sorted_indices);
 }
 
 void StarParticleSystem::sync_and_activate(uint64_t ti_dt,
                                            const Config& config) {
     if (!config.individual_particle_timesteps) {
         ti_global_time += ti_dt;
+        active_indices.clear();
         for (size_t i = 0; i < num_particles; ++i) {
             is_active[i] = 1;
             ti_step[i] = ti_dt;
             ti_end[i] = ti_global_time;
+            active_indices.push_back(i);
         }
         return;
     }

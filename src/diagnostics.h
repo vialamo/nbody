@@ -17,13 +17,17 @@ enum class TimerRegion {
     PP,
     Hydro,
     Cool,
+    Stars,
+    Timer,
+    Sync,
+    KDK,
     IO,
     Tree,
     Density,
     PP_GPU,
     NUM_REGIONS
 };
-enum class GPUProfRegion { Transf, Ret, Compute, Tree, NUM_PROF_REGIONS };
+enum class GPUProfRegion { Transf, Ret, Compute, Tree, Dens, NUM_PROF_REGIONS };
 
 class Diagnostics {
    private:
@@ -33,6 +37,7 @@ class Diagnostics {
     double scale_factor = 1.0;
     double softening_length = 0.0;
     double dt_cfl = 0.0, dt_gravity = 0.0, dt_cool = 0.0, dt_final = 0.0;
+    uint64_t ti_dt_level;
 
     double initial_mass = 0.0;
     double total_mass_gas = 0.0;
@@ -64,7 +69,6 @@ class Diagnostics {
 
     size_t particles_at_min_dt = 0;
     size_t non_converged_cooling_particles = 0;
-    size_t not_enough_nbg_cases = 0;
     size_t sph_fallback_cases = 0;
     size_t riemann_failed_cases = 0;
     size_t h_non_converged_cases = 0;

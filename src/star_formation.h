@@ -1,5 +1,6 @@
 #pragma once
-#include <random>
+#include <cstddef>
+#include <cstdint>
 
 struct Config;
 class GasParticleSystem;
@@ -17,6 +18,5 @@ class StarFormation {
                                 double mean_gas_density_code);
 
    private:
-    std::mt19937_64 rng;
-    std::uniform_real_distribution<double> uniform_dist{0.0, 1.0};
+    uint64_t fallback_call_counter = 0;
 };

@@ -4,18 +4,6 @@
 #include "hydro.h"
 #include "integrator.h"
 
-namespace {
-inline void atomic_update_min_uint64(uint64_t* address, uint64_t val) {
-    uint64_t old_val = *address;
-    while (old_val > val) {
-        uint64_t actual_old =
-            __sync_val_compare_and_swap(address, old_val, val);
-        if (actual_old == old_val) break;
-        old_val = actual_old;
-    }
-}
-}  // namespace
-
 GasParticleSystem::GasParticleSystem(const Config& config) {
     reserve_base(config.num_gas_particles);
 
@@ -70,13 +58,15 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     snap_total_energy.reserve(config.num_gas_particles);
     snap_pressure.reserve(config.num_gas_particles);
     snap_entropy.reserve(config.num_gas_particles);
+
+    id.reserve(config.num_gas_particles);
 }
 
 void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
                                      double vy, double vz, double m,
                                      double initial_u, double initial_h,
                                      double z_metal) {
-    add_base_particle(px, py, pz, vx, vy, vz, 0, 0, 0, m);
+    add_base_particle(px, py, pz, vx, vy, vz, m);
 
     hydro_acc_x.push_back(0.0);
     hydro_acc_y.push_back(0.0);
@@ -132,6 +122,8 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     snap_total_energy.push_back(0.0);
     snap_pressure.push_back(0.0);
     snap_entropy.push_back(0.0);
+
+    id.push_back(next_id++);
 }
 
 void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
@@ -191,6 +183,7 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     // Integers & flags
     permute_array(changed_timestep, scratch_uint8, sorted_indices);
     permute_array(needs_wakeup, scratch_uint8, sorted_indices);
+    permute_array(id, scratch_uint64, sorted_indices);
 }
 
 void GasParticleSystem::build_lbvh(const Config& config) {
@@ -213,11 +206,13 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
                                           const Config& config) {
     if (!config.individual_particle_timesteps) {
         ti_global_time += ti_dt;
+        active_indices.clear();
         for (size_t i = 0; i < num_particles; ++i) {
             is_active[i] = 1;
             ti_step[i] = ti_dt;
             ti_end[i] = ti_global_time;
             needs_wakeup[i] = 0;
+            active_indices.push_back(i);
         }
         return;
     }
@@ -243,6 +238,7 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
             // Calculate exact time asleep to catch up to current clock
             uint64_t ti_actual_asleep = ti_global_time - ti_start_old;
             double dt_actual = ti_actual_asleep * config.timebase_to_float;
+            double t_start = ti_start_old * config.timebase_to_float;
 
             // Discard the accumulated impulses
             hydro_dv_x[i] = 0.0;
@@ -251,7 +247,8 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
             hydro_du[i] = 0.0;
             hydro_de[i] = 0.0;
 
-            integrator.kick_wakeup_catchup(*this, i, dt_actual, a, H, config);
+            integrator.kick_wakeup_catchup(*this, i, t_start, dt_actual, a,
+                                           config);
 
             changed_timestep[i] = (ti_step[i] == ti_dt ? 0 : 1);
             ti_step[i] = ti_dt;
@@ -386,95 +383,117 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
 
 void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
                                                       const Config& config) {
-    if (!config.individual_particle_timesteps || ti_dt == 0) return;
+    if (!config.individual_particle_timesteps || ti_dt == 0 ||
+        num_particles == 0) {
+        return;
+    }
 
-    // Enforce the timestep limiter on neighbors
-    // Saitoh & Makino (2009) Timestep Limiter
-    const std::vector<uint64_t> calc_ti_step = ti_step;
+    // Reuse ParticleBase scratch buffers to avoid heap allocations per sub-step
+    if (scratch_uint64.size() != num_particles) {
+        scratch_uint64.resize(num_particles);
+    }
+    if (scratch_uint8.size() != num_particles) {
+        scratch_uint8.resize(num_particles);
+    }
 
-    // The absolute maximum ti_step any particle can possibly have
+    uint64_t* calc_ti_step = scratch_uint64.data();
+    uint8_t* was_changed = scratch_uint8.data();
+
     const uint64_t max_system_ti_step =
         static_cast<uint64_t>(config.fixed_dt / config.timebase_to_float);
+    const bool is_bootstrap = (ti_global_time == 0);
+    const uint64_t active_horizon = ti_global_time + ti_dt;
+    const uint64_t max_aligned = (ti_global_time > 0)
+                                     ? (ti_global_time & (~ti_global_time + 1))
+                                     : std::numeric_limits<uint64_t>::max();
 
-#pragma omp parallel for schedule(dynamic, 64)
+    // Snapshot ti_step and changed_timestep before traversal
+#pragma omp parallel for schedule(static)
     for (size_t i = 0; i < num_particles; ++i) {
-        // Process only particles that will be active and changed their
-        // timestep
-        if (ti_global_time > 0 &&
-            (!changed_timestep[i] || ti_end[i] > ti_global_time + ti_dt)) {
-            continue;
+        calc_ti_step[i] = ti_step[i];
+        if (is_bootstrap) {
+            was_changed[i] = 1;
+            changed_timestep[i] = 0;
+        } else if (changed_timestep[i] && ti_end[i] <= active_horizon) {
+            was_changed[i] = 1;
+            changed_timestep[i] = 0;
+        } else {
+            was_changed[i] = 0;
+        }
+    }
+
+    struct LimitEvent {
+        int target_idx;
+        uint64_t max_allowed;
+    };
+    std::vector<LimitEvent> all_events;
+
+    // Read-only LBVH neighbor check
+#pragma omp parallel
+    {
+        std::vector<LimitEvent> local_events;
+
+#pragma omp for schedule(dynamic, 64) nowait
+        for (size_t i = 0; i < num_particles; ++i) {
+            if (!was_changed[i]) continue;
+
+            const double search_sq = h[i] * h[i];
+            const double px = pos_x[i];
+            const double py = pos_y[i];
+            const double pz = pos_z[i];
+            const uint64_t max_tj_allowed =
+                calc_ti_step[i] * TimeConstants::MAX_NGB_TIME_FACTOR;
+            uint64_t min_ti_allowed = calc_ti_step[i];
+
+            LBVH::traverse(
+                bvh_nodes.data(), pos_x.data(), pos_y.data(), pos_z.data(), px,
+                py, pz, search_sq, config.domain_size,
+                [&](int j, double /*dx*/, double /*dy*/, double /*dz*/,
+                    double r2) {
+                    if (j != static_cast<int>(i) &&
+                        (r2 < search_sq || r2 < h[j] * h[j])) {
+                        if (max_tj_allowed < max_system_ti_step &&
+                            calc_ti_step[j] > max_tj_allowed) {
+                            local_events.push_back({j, max_tj_allowed});
+                        }
+
+                        const uint64_t max_ti_allowed =
+                            calc_ti_step[j] *
+                            TimeConstants::MAX_NGB_TIME_FACTOR;
+                        if (max_ti_allowed < max_system_ti_step &&
+                            max_ti_allowed < min_ti_allowed) {
+                            min_ti_allowed = max_ti_allowed;
+                        }
+                    }
+                });
+
+            if (min_ti_allowed < calc_ti_step[i]) {
+                local_events.push_back({static_cast<int>(i), min_ti_allowed});
+            }
         }
 
-        changed_timestep[i] = 0;
+        if (!local_events.empty()) {
+#pragma omp critical
+            {
+                all_events.insert(all_events.end(), local_events.begin(),
+                                  local_events.end());
+            }
+        }
+    }
 
-        double search_sq = h[i] * h[i];
-        double px = pos_x[i];
-        double py = pos_y[i];
-        double pz = pos_z[i];
-
-        LBVH::traverse(
-            bvh_nodes.data(), pos_x.data(), pos_y.data(), pos_z.data(), px, py,
-            pz, search_sq, config.domain_size,
-            [&](int j, double dx, double dy, double dz, double r2) {
-                // Exclude self and check interacting distance
-                if (j != static_cast<int>(i) &&
-                    (r2 < search_sq || r2 < h[j] * h[j])) {
-                    uint64_t max_tj_allowed =
-                        calc_ti_step[i] * TimeConstants::MAX_NGB_TIME_FACTOR;
-                    uint64_t max_ti_allowed =
-                        calc_ti_step[j] * TimeConstants::MAX_NGB_TIME_FACTOR;
-
-                    // Helper lambda to apply the restriction, align to
-                    // power-of-two, and update
-                    auto apply_timestep_limit = [&](int target_idx,
-                                                    uint64_t current_t,
-                                                    uint64_t max_allowed) {
-                        uint64_t new_t = max_allowed;
-                        if (ti_global_time > 0) {
-                            // The largest power of two that divides a non-zero
-                            // integer ti_global_time is its lowest set bit
-                            uint64_t max_aligned =
-                                ti_global_time & (~ti_global_time + 1);
-                            new_t = std::min(max_allowed, max_aligned);
-                        }
-
-                        if (is_active[target_idx]) {
-                            if (new_t < current_t) {
-#pragma omp atomic write
-                                changed_timestep[target_idx] = 1;
-                                atomic_update_min_uint64(&ti_step[target_idx],
-                                                         new_t);
-                                atomic_update_min_uint64(
-                                    &ti_end[target_idx],
-                                    ti_global_time + new_t);
-                            }
-                        } else {
-#pragma omp atomic write
-                            needs_wakeup[target_idx] = 1;
-                        }
-                    };
-
-                    // Enforce dt_j
-                    if (max_tj_allowed < max_system_ti_step) {
-                        uint64_t current_tj;
-#pragma omp atomic read
-                        current_tj = ti_step[j];
-                        if (current_tj > max_tj_allowed) {
-                            apply_timestep_limit(j, current_tj, max_tj_allowed);
-                        }
-                    }
-
-                    // Enforce dt_i
-                    if (max_ti_allowed < max_system_ti_step) {
-                        uint64_t current_ti;
-#pragma omp atomic read
-                        current_ti = ti_step[i];
-                        if (current_ti > max_ti_allowed) {
-                            apply_timestep_limit(i, current_ti, max_ti_allowed);
-                        }
-                    }
-                }
-            });
+    // Commit collected limits
+    for (const auto& ev : all_events) {
+        const int idx = ev.target_idx;
+        if (is_active[idx]) {
+            const uint64_t new_t = std::min(ev.max_allowed, max_aligned);
+            if (new_t < ti_step[idx]) {
+                changed_timestep[idx] = 1;
+                ti_step[idx] = new_t;
+                ti_end[idx] = ti_global_time + new_t;
+            }
+        } else {
+            needs_wakeup[idx] = 1;
+        }
     }
 }
 
@@ -543,6 +562,7 @@ void GasParticleSystem::remove_particles(
         swap_and_pop(snap_pressure, idx, n);
         swap_and_pop(snap_entropy, idx, n);
         swap_and_pop(n_enc_final, idx, n);
+        swap_and_pop(id, idx, n);
 
         num_particles--;
     }

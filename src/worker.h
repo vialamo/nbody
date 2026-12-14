@@ -1,9 +1,11 @@
 #pragma once
 
 #include <condition_variable>
+#include <exception>
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 class Worker {
    private:
@@ -17,24 +19,32 @@ class Worker {
     bool work_done = true;
 
     std::function<void()> current_task;
+    std::exception_ptr task_exception = nullptr;
 
    public:
     Worker() {
         worker_thread = std::thread([this]() {
             while (true) {
                 std::unique_lock<std::mutex> lock(mtx);
-                // Sleep until there is work or the program is shutting down
                 cv_worker.wait(lock,
                                [this]() { return work_ready || terminate; });
 
                 if (terminate) break;
 
-                // Execute
-                if (current_task) {
-                    current_task();
+                auto task = std::move(current_task);
+                lock.unlock();
+
+                std::exception_ptr err = nullptr;
+                if (task) {
+                    try {
+                        task();
+                    } catch (...) {
+                        err = std::current_exception();
+                    }
                 }
 
-                // Mark as finished and wake up the main thread
+                lock.lock();
+                task_exception = err;
                 work_ready = false;
                 work_done = true;
                 lock.unlock();
@@ -54,17 +64,28 @@ class Worker {
         }
     }
 
-    void launch(std::function<void()> task) {
-        std::lock_guard<std::mutex> lock(mtx);
-        current_task = task;
+    Worker(const Worker&) = delete;
+    Worker& operator=(const Worker&) = delete;
+
+    template <typename F>
+    void launch(F&& task) {
+        std::unique_lock<std::mutex> lock(mtx);
+        cv_main.wait(lock, [this]() { return work_done; });
+        current_task = std::forward<F>(task);
+        task_exception = nullptr;
         work_ready = true;
         work_done = false;
-        cv_worker.notify_one();  // Wake up the background thread
+        lock.unlock();
+        cv_worker.notify_one();
     }
 
     void wait() {
         std::unique_lock<std::mutex> lock(mtx);
-        // Block the main thread until the worker signals completion
         cv_main.wait(lock, [this]() { return work_done; });
+        if (task_exception) {
+            std::exception_ptr err = task_exception;
+            task_exception = nullptr;
+            std::rethrow_exception(err);
+        }
     }
 };
