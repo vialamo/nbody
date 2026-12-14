@@ -19,6 +19,9 @@ struct FluidStateArrays {
     const double* h;
     const double* cond_num;
     const double* omega;
+#ifdef USE_DUAL_METRIC_MFM
+    const double* stencil_quality = nullptr;
+#endif
 };
 
 struct ParticleState {

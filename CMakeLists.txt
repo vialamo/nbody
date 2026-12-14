@@ -21,6 +21,7 @@ option(ENABLE_VEC_DIAGNOSTICS "Enable compiler vectorization diagnostics" OFF)
 option(ENABLE_PARALLEL_EXECUTION "Execute CPU hydro and GPU gravity solvers concurrently" ON)
 option(USE_GEOMETRIC_MATRIX "Exclude neighbor density from MFM matrix computations" OFF)
 option(USE_MIDPOINT_QUADRATURE "Use midpoint instead of weighted quadrature in MFM" OFF)
+option(USE_DUAL_METRIC_MFM "Use dual metric MFM" OFF)
 
 # ==============================================================================
 # DEPENDENCIES
@@ -97,6 +98,9 @@ if(USE_GEOMETRIC_MATRIX)
 endif()
 if(USE_MIDPOINT_QUADRATURE)
 	target_compile_definitions(SimulationCore PUBLIC USE_MIDPOINT_QUADRATURE)
+endif()
+if(USE_DUAL_METRIC_MFM)
+	target_compile_definitions(SimulationCore PUBLIC USE_DUAL_METRIC_MFM)
 endif()
 
 # ==============================================================================

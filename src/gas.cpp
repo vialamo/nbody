@@ -29,6 +29,11 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     grad_p.reserve(config.num_gas_particles);
     B_matrix.reserve(config.num_gas_particles);
 
+#ifdef USE_DUAL_METRIC_MFM
+    B_face_matrix.reserve(config.num_gas_particles);
+    stencil_quality.reserve(config.num_gas_particles);
+#endif
+
     entropy.reserve(config.num_gas_particles);
     max_rel_ke.reserve(config.num_gas_particles);
 
@@ -82,6 +87,11 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     metal_frac.push_back(z_metal);
     diff_coeff.push_back(0.0);
     B_matrix.push_back(Eigen::Matrix3d::Zero());
+
+#ifdef USE_DUAL_METRIC_MFM
+    B_face_matrix.push_back(Eigen::Matrix3d::Zero());
+    stencil_quality.push_back(0.0);
+#endif
 
     entropy.push_back(0.0);
     max_rel_ke.push_back(0.0);
@@ -184,6 +194,11 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(changed_timestep, scratch_uint8, sorted_indices);
     permute_array(needs_wakeup, scratch_uint8, sorted_indices);
     permute_array(id, scratch_uint64, sorted_indices);
+
+#ifdef USE_DUAL_METRIC_MFM
+    permute_array(B_face_matrix, scratch_mat3, sorted_indices);
+    permute_array(stencil_quality, scratch_double, sorted_indices);
+#endif
 }
 
 void GasParticleSystem::build_lbvh(const Config& config) {
@@ -563,6 +578,11 @@ void GasParticleSystem::remove_particles(
         swap_and_pop(snap_entropy, idx, n);
         swap_and_pop(n_enc_final, idx, n);
         swap_and_pop(id, idx, n);
+
+#ifdef USE_DUAL_METRIC_MFM
+        swap_and_pop(B_face_matrix, idx, n);
+        swap_and_pop(stencil_quality, idx, n);
+#endif
 
         num_particles--;
     }

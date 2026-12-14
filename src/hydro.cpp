@@ -91,17 +91,31 @@ inline void update_signal_velocities(const Reconstruction::ParticleState& p_i,
 void compute_gradients(GasParticleSystem& gas, const Config& config) {
     if (gas.num_particles == 0) return;
     const Vec3& domain_size = config.domain_size;
+#ifndef USE_DUAL_METRIC_MFM
     const double max_condition_number = config.max_condition_number;
+#endif
     size_t step_ill_conditioned = 0;
 
     size_t num_active = gas.get_num_active();
     if (num_active == 0) return;
 
-    Reconstruction::FluidStateArrays system_data{
-        gas.pos_x.data(),      gas.pos_y.data(),      gas.pos_z.data(),
-        gas.vel_x_pred.data(), gas.vel_y_pred.data(), gas.vel_z_pred.data(),
-        gas.mass.data(),       gas.rho.data(),        gas.pressure_pred.data(),
-        gas.h.data(),          gas.cond_num.data(),   gas.omega.data()};
+    Reconstruction::FluidStateArrays system_data{gas.pos_x.data(),
+                                                 gas.pos_y.data(),
+                                                 gas.pos_z.data(),
+                                                 gas.vel_x_pred.data(),
+                                                 gas.vel_y_pred.data(),
+                                                 gas.vel_z_pred.data(),
+                                                 gas.mass.data(),
+                                                 gas.rho.data(),
+                                                 gas.pressure_pred.data(),
+                                                 gas.h.data(),
+                                                 gas.cond_num.data(),
+                                                 gas.omega.data()
+#ifdef USE_DUAL_METRIC_MFM
+                                                     ,
+                                                 gas.stencil_quality.data()
+#endif
+    };
 
 #pragma omp parallel reduction(+ : step_ill_conditioned)
     {
@@ -141,8 +155,13 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
 
             gas.max_rel_ke[i] = local_max_rel_ke;
 
-            bool ill_conditioned = (gas.cond_num[i] < 0.0 ||
-                                    gas.cond_num[i] > max_condition_number);
+#ifdef USE_DUAL_METRIC_MFM
+            const bool ill_conditioned = false;
+#else
+            const bool ill_conditioned =
+                (gas.cond_num[i] < 0.0 ||
+                 gas.cond_num[i] > max_condition_number);
+#endif
 
             Reconstruction::ParticleGradients grads =
                 Reconstruction::compute_single_particle_gradients(
@@ -194,7 +213,9 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
 void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
     if (gas.num_particles == 0) return;
     const Vec3& domain_size = config.domain_size;
+#ifndef USE_DUAL_METRIC_MFM
     const double max_condition_number = config.max_condition_number;
+#endif
 
     size_t num_active = gas.get_num_active();
     if (num_active == 0) return;
@@ -236,8 +257,12 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
         grad_i.grad_vx = gas.grad_vx[i];
         grad_i.grad_vy = gas.grad_vy[i];
         grad_i.grad_vz = gas.grad_vz[i];
+#ifdef USE_DUAL_METRIC_MFM
+        grad_i.ill_conditioned = false;
+#else
         grad_i.ill_conditioned =
             (gas.cond_num[i] < 0.0 || gas.cond_num[i] > max_condition_number);
+#endif
 
         double search_sq = p_i.h * p_i.h;
         LBVH::traverse(
@@ -272,16 +297,25 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     grad_j.grad_vx = gas.grad_vx[j];
                     grad_j.grad_vy = gas.grad_vy[j];
                     grad_j.grad_vz = gas.grad_vz[j];
+#ifdef USE_DUAL_METRIC_MFM
+                    grad_j.ill_conditioned = false;
+
+                    Reconstruction::ReconstructedFace face =
+                        compute_face_reconstruction(
+                            p_i, grad_i, p_j, grad_j, gas.B_face_matrix[i],
+                            gas.B_face_matrix[j], Eigen::Vector3d(dx, dy, dz),
+                            r2, config, pressure_floor);
+#else
                     grad_j.ill_conditioned =
                         (gas.cond_num[j] < 0.0 ||
                          gas.cond_num[j] > max_condition_number);
 
-                    // Solver pipeline
                     Reconstruction::ReconstructedFace face =
                         compute_face_reconstruction(
                             p_i, grad_i, p_j, grad_j, gas.B_matrix[i],
                             gas.B_matrix[j], Eigen::Vector3d(dx, dy, dz), r2,
                             config, pressure_floor);
+#endif
 
                     if (!face.is_valid) return;
                     if (face.used_sph_fallback) step_sph_fallbacks++;

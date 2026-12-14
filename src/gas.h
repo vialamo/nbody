@@ -35,6 +35,11 @@ class GasParticleSystem : public ParticleBase {
     std::vector<Eigen::Matrix3d>
         B_matrix;  // Geometric inverse matrix [1 / Code Length^2]
 
+#ifdef USE_DUAL_METRIC_MFM
+    std::vector<Eigen::Matrix3d> B_face_matrix;
+    std::vector<double> stencil_quality;
+#endif
+
     std::vector<double> cond_num;
 
     std::vector<double>

@@ -109,6 +109,11 @@ Eigen::Vector3d compute_face_area_vector(
                                (V_i * V_j * W_j * (B_matrix_j * dx_vec));
 #endif
 
+#ifdef USE_DUAL_METRIC_MFM
+    (void)ill_conditioned_i;
+    (void)ill_conditioned_j;
+    return Area_vec;
+#else
     double facenormal_dot_dp = Area_vec.dot(dx_vec);
 
     if (facenormal_dot_dp < 0.0 || ill_conditioned_i || ill_conditioned_j) {
@@ -120,6 +125,7 @@ Eigen::Vector3d compute_face_area_vector(
     }
 
     return Area_vec;
+#endif
 }
 
 }  // end anonymous namespace
@@ -128,17 +134,23 @@ ParticleGradients compute_single_particle_gradients(
     size_t i, const NeighborInfo* neighbors, size_t num_neighbors,
     const FluidStateArrays& data, const Eigen::Matrix3d& B,
     bool ill_conditioned, const Config& config) {
-    const double max_condition_number = config.max_condition_number;
-
     ParticleGradients out;
     out.grad_rho = Eigen::Vector3d::Zero();
     out.grad_p = Eigen::Vector3d::Zero();
     out.grad_vx = Eigen::Vector3d::Zero();
     out.grad_vy = Eigen::Vector3d::Zero();
     out.grad_vz = Eigen::Vector3d::Zero();
+
+#ifdef USE_DUAL_METRIC_MFM
+    (void)ill_conditioned;
+    out.ill_conditioned = false;
+#else
+    const double max_condition_number = config.max_condition_number;
     out.ill_conditioned = ill_conditioned;
 
-    if (!ill_conditioned) {
+    if (!ill_conditioned)
+#endif
+    {
         Eigen::Vector3d sum_rho = Eigen::Vector3d::Zero();
         Eigen::Vector3d sum_p = Eigen::Vector3d::Zero();
         Eigen::Vector3d sum_vx = Eigen::Vector3d::Zero();
@@ -220,6 +232,14 @@ ParticleGradients compute_single_particle_gradients(
             phi_mid_max_v = std::max(phi_mid_max_v, d_mid_v.norm());
         }
 
+#ifdef USE_DUAL_METRIC_MFM
+        const double q_i = (data.stencil_quality != nullptr)
+                               ? std::clamp(data.stencil_quality[i], 0.0, 1.0)
+                               : 1.0;
+        const double beta = config.gradient_limiter_beta_min +
+                            q_i * (config.gradient_limiter_beta_max -
+                                   config.gradient_limiter_beta_min);
+#else
         double beta = config.gradient_limiter_beta_max;
         if (data.cond_num[i] > 0.0) {
             beta = std::max(
@@ -227,6 +247,7 @@ ParticleGradients compute_single_particle_gradients(
                 config.gradient_limiter_beta_max *
                     std::min(1.0, max_condition_number / data.cond_num[i]));
         }
+#endif
 
         out.grad_rho *= compute_gradient_alpha(
             d_rho_max, d_rho_min, phi_mid_max_rho, phi_mid_min_rho, beta);
@@ -239,8 +260,9 @@ ParticleGradients compute_single_particle_gradients(
         out.grad_vx *= alpha_v;
         out.grad_vy *= alpha_v;
         out.grad_vz *= alpha_v;
-
-    } else {
+    }
+#ifndef USE_DUAL_METRIC_MFM
+    else {
         // Hydro faces still use zeroth-order states via used_sph_fallback,
         // but we compute a safe SPH kernel gradient so downstream consumers
         // (StarFormation div_v check, metal diffusion, HDF5 grad_p) do not
@@ -275,6 +297,7 @@ ParticleGradients compute_single_particle_gradients(
             out.grad_vz += (data.vel_z[j] - data.vel_z[i]) * grad_W_vel;
         }
     }
+#endif
 
     return out;
 }
@@ -302,6 +325,7 @@ ReconstructedFace compute_face_reconstruction(
 
     face.n = face.area_vec / A_mag;
 
+#ifndef USE_DUAL_METRIC_MFM
     // Zeroth order
     if (face.used_sph_fallback) {
         face.rho_L = std::max(p_i.rho, density_floor);
@@ -316,6 +340,7 @@ ReconstructedFace compute_face_reconstruction(
         face.is_valid = true;
         return face;
     }
+#endif
 
 #ifdef USE_MIDPOINT_QUADRATURE
     double fraction_i = 0.5;
