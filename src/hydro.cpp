@@ -441,7 +441,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
 #pragma omp atomic
                     gas.hydro_de[i] += de_dt_i * dt_int;
 
-                // Populate IMPULSES for particle j (Active or Inactive)
+                // Populate impulses for particle j (Active or Inactive)
 #pragma omp atomic
                     gas.hydro_dv_x[j] += (Force_mom.x() / p_j.mass) * dt_int;
 #pragma omp atomic

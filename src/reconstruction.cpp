@@ -242,10 +242,11 @@ ParticleGradients compute_single_particle_gradients(
 #else
         double beta = config.gradient_limiter_beta_max;
         if (data.cond_num[i] > 0.0) {
+            const double cond_onset = std::min(10.0, 0.2 * max_condition_number);
             beta = std::max(
                 config.gradient_limiter_beta_min,
                 config.gradient_limiter_beta_max *
-                    std::min(1.0, max_condition_number / data.cond_num[i]));
+                    std::min(1.0, cond_onset / data.cond_num[i]));
         }
 #endif
 
