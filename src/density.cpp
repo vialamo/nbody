@@ -124,18 +124,17 @@ void accumulate_moment_tensor(const GasParticleSystem& gas, size_t particle_idx,
 // Continuum 1D second moment of the 3D cubic spline kernel on [0, h]:
 // (1/3) * \int_0^h r^2 W(r, h) 4 pi r^2 dr = (3 / 40) h^2 = 0.075 h^2
 constexpr double CUBIC_SPLINE_SECOND_MOMENT = 0.075;
-constexpr double DEFAULT_DUAL_METRIC_EPSILON = 0.08;
 
 // Minimum neighbor kernel-volume fraction before an almost-empty void stencil
 // smoothly anchors its gradient scale back to E_ref (prevents single-neighbor
-// grazing pops at r -> h while staying 1.0 in all populated stencils/clumps).
+// grazing pops at r -> h while staying 1.0 in all populated stencils/clumps)
 constexpr double MIN_NEIGHBOR_WEIGHT_FRAC = 0.10;
 
 // Compactly-transitioned C^2 quintic window on s >= 0:
 // - s >= eps: w = 1, b_inv = 1 / s (exact inverse, zero asymptotic floor)
 // - 0 < s < eps: t = s / eps, w = t^3 (10 - 15t + 6t^2), b_inv = w / s
 //   evaluated without dividing by s, matching 1/s in value, 1st, and 2nd
-//   derivatives at s = eps.
+//   derivatives at s = eps
 inline void evaluate_flat_top_c2_filter(double s, double eps, double& out_w,
                                         double& out_b_inv) {
     if (s >= eps) {
@@ -155,7 +154,7 @@ inline void evaluate_flat_top_c2_filter(double s, double eps, double& out_w,
 
 double build_dual_metric_matrices(const GasParticleSystem& gas,
                                   size_t particle_idx, double h,
-                                  const Vec3& domain_size, double eps_reg,
+                                  const Vec3& domain_size, double eps,
                                   Eigen::Matrix3d& B_grad,
                                   Eigen::Matrix3d& B_face,
                                   double& out_stencil_quality) {
@@ -234,7 +233,7 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
     // - B_grad anchors to tr(E)/3 in all populated stencils (shell_trust == 1),
     //   preserving exact 2nd-order gradients even in sub-h_min 3D clumps, while
     //   blending smoothly to E_ref if a void stencil is nearly empty.
-    // - B_face anchors to E_ref = 0.075 h^2 so pressure forces remain CFL-safe.
+    // - B_face anchors to E_ref = 0.075 h^2 so pressure forces remain CFL-safe
     double shell_trust = 0.0;
     double unused_shell_inv = 0.0;
     evaluate_flat_top_c2_filter(weight_sum_norm, MIN_NEIGHBOR_WEIGHT_FRAC,
@@ -245,7 +244,6 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
 
     const double grad_scale = mean_eig_E * inv_E_grad_ref;
     const double face_scale = mean_eig_E * inv_E_ref;
-    const double eps = (eps_reg > 0.0) ? eps_reg : DEFAULT_DUAL_METRIC_EPSILON;
 
     Eigen::Vector3d bg_evals;
     Eigen::Vector3d bf_evals;
@@ -527,7 +525,7 @@ void compute_density_and_h(GasParticleSystem& gas, const Config& config,
             gas.n_enc_final[i] = effective_neighbors;
 
             const double omega_val =
-                (number_density > 0.0)
+                (!h_clamped && number_density > 0.0)
                     ? (1.0 + (h_guess / (3.0 * number_density)) * dn_dh)
                     : 1.0;
             gas.omega[i] =
@@ -554,10 +552,8 @@ void compute_density_and_h(GasParticleSystem& gas, const Config& config,
             const size_t i = static_cast<size_t>(gas.active_indices[k]);
 
 #ifdef USE_DUAL_METRIC_MFM
-            // Swap DEFAULT_DUAL_METRIC_EPSILON for config.dual_metric_epsilon
-            // if you exposed it in Config during Stage 1
             gas.cond_num[i] = build_dual_metric_matrices(
-                gas, i, gas.h[i], domain_size, DEFAULT_DUAL_METRIC_EPSILON,
+                gas, i, gas.h[i], domain_size, config.dual_metric_epsilon,
                 gas.B_matrix[i], gas.B_face_matrix[i], gas.stencil_quality[i]);
 #else
             gas.cond_num[i] = build_matrix_and_compute_condition(

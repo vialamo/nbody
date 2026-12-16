@@ -429,9 +429,12 @@ void GravitySolver::compute_dm_density_and_h(DMParticleSystem& dm,
             h_guess = h_new;
         }
 
+        uint8_t h_clamped =
+            (final_h <= min_h_cap || final_h >= max_h_cap) ? 1 : 0;
         double omega_val =
-            (final_n > 0.0) ? (1.0 + (final_h / (3.0 * final_n)) * final_dn_dh)
-                            : 1.0;
+            (!h_clamped && final_n > 0.0)
+                ? (1.0 + (final_h / (3.0 * final_n)) * final_dn_dh)
+                : 1.0;
         if (omega_val < omega_min) omega_val = omega_min;
         if (omega_val > omega_max) omega_val = omega_max;
 
@@ -595,18 +598,29 @@ void GravitySolver::prepare_arrays(DMParticleSystem& dm, GasParticleSystem& gas,
                                ? std::sqrt(config.cutoff_radius_squared)
                                : std::numeric_limits<double>::infinity();
 
+    const double max_h_cap = 0.5 * config.domain_size_1d;
+    const double dm_min_h_cap = config.min_hsml_fraction * softening_length;
+    const double gas_min_h_cap =
+        (gas.min_h_cap > 0.0) ? gas.min_h_cap : dm_min_h_cap;
+
+    const double eps_min_dm = std::max(eps_min, dm_min_h_cap);
+    const double eps_max_dm = std::min(eps_max, max_h_cap);
+
+    const double eps_min_gas = std::max(eps_min, gas_min_h_cap);
+    const double eps_max_gas = std::min(eps_max, max_h_cap);
+
     // On-Device Concatenation
     // Map the CPU particle arrays to the device temporarily to build the
     // unified arrays
     pack_species(n_dm, 0, 0, dm.pos_x.data(), dm.pos_y.data(), dm.pos_z.data(),
                  dm.mass.data(), dm.is_active.data(), dm.h.data(),
-                 dm.rho.data(), dm.omega.data(), use_adaptive_dm, eps_min,
-                 eps_max);
+                 dm.rho.data(), dm.omega.data(), use_adaptive_dm, eps_min_dm,
+                 eps_max_dm);
 
     pack_species(n_gas, n_dm, 1, gas.pos_x.data(), gas.pos_y.data(),
                  gas.pos_z.data(), gas.mass.data(), gas.is_active.data(),
                  gas.h.data(), gas.rho.data(), gas.omega.data(),
-                 use_adaptive_gas, eps_min, eps_max);
+                 use_adaptive_gas, eps_min_gas, eps_max_gas);
 
     pack_species(n_stars, n_dm + n_gas, 2, stars.pos_x.data(),
                  stars.pos_y.data(), stars.pos_z.data(), stars.mass.data(),

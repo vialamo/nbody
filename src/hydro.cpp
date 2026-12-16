@@ -246,6 +246,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
         p_i.mass = gas.mass[i];
         p_i.rho = gas.rho[i];
         p_i.h = gas.h[i];
+        p_i.omega = gas.omega[i];
         p_i.vel = Eigen::Vector3d(gas.vel_x_pred[i], gas.vel_y_pred[i],
                                   gas.vel_z_pred[i]);
         p_i.pressure = gas.pressure_pred[i];
@@ -286,6 +287,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     p_j.mass = gas.mass[j];
                     p_j.rho = gas.rho[j];
                     p_j.h = gas.h[j];
+                    p_j.omega = gas.omega[j];
                     p_j.vel =
                         Eigen::Vector3d(gas.vel_x_pred[j], gas.vel_y_pred[j],
                                         gas.vel_z_pred[j]);

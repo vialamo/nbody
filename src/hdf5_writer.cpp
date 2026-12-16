@@ -1,5 +1,6 @@
 #include "hdf5_writer.h"
 
+#include <algorithm>
 #include <iostream>
 #include <thread>
 
@@ -8,6 +9,80 @@
 #include "state.h"
 #include "thermodynamics.h"
 #include "types.h"
+
+namespace {
+// Default chunk size: 64K elements (~512 KB for 1D doubles, ~1.5 MB for 3D
+// doubles)
+constexpr hsize_t DEFAULT_CHUNK_ELEMS = 65536;
+constexpr int DEFLATE_LEVEL = 4;  // 1 (fast) to 9 (max compression)
+
+H5::DSetCreatPropList make_compressed_plist_1d(size_t n_elems) {
+    H5::DSetCreatPropList plist;
+    if (n_elems > 0) {
+        hsize_t chunk_dims[1] = {
+            std::min<hsize_t>(n_elems, DEFAULT_CHUNK_ELEMS)};
+        plist.setChunk(1, chunk_dims);
+        plist.setShuffle();
+        plist.setDeflate(DEFLATE_LEVEL);
+    }
+    return plist;
+}
+
+H5::DSetCreatPropList make_compressed_plist_2d(size_t n_rows, size_t n_cols) {
+    H5::DSetCreatPropList plist;
+    if (n_rows > 0 && n_cols > 0) {
+        hsize_t chunk_dims[2] = {std::min<hsize_t>(n_rows, DEFAULT_CHUNK_ELEMS),
+                                 static_cast<hsize_t>(n_cols)};
+        plist.setChunk(2, chunk_dims);
+        plist.setShuffle();
+        plist.setDeflate(DEFLATE_LEVEL);
+    }
+    return plist;
+}
+}  // namespace
+
+void HDF5Writer::write_particle_vec(H5::Group& group, const char* dataset_name,
+                                    const std::vector<double>& vec) {
+    hsize_t dims[1] = {vec.size()};
+    H5::DataSpace dataspace(1, dims);
+    H5::DSetCreatPropList plist = make_compressed_plist_1d(vec.size());
+
+    H5::DataSet dataset = group.createDataSet(
+        dataset_name, H5::PredType::NATIVE_DOUBLE, dataspace, plist);
+    if (!vec.empty()) {
+        dataset.write(vec.data(), H5::PredType::NATIVE_DOUBLE);
+    }
+    dataset.close();
+}
+
+void HDF5Writer::write_particle_vec(H5::Group& group, const char* dataset_name,
+                                    const std::vector<uint8_t>& vec) {
+    hsize_t dims[1] = {vec.size()};
+    H5::DataSpace dataspace(1, dims);
+    H5::DSetCreatPropList plist = make_compressed_plist_1d(vec.size());
+
+    H5::DataSet dataset = group.createDataSet(
+        dataset_name, H5::PredType::NATIVE_UINT8, dataspace, plist);
+    if (!vec.empty()) {
+        dataset.write(vec.data(), H5::PredType::NATIVE_UINT8);
+    }
+    dataset.close();
+}
+
+void HDF5Writer::write_particle_vec3d(H5::Group& group,
+                                      const char* dataset_name,
+                                      const std::vector<Eigen::Vector3d>& vec) {
+    if (vec.empty()) return;
+
+    hsize_t dims[2] = {vec.size(), 3};
+    H5::DataSpace dataspace(2, dims);
+    H5::DSetCreatPropList plist = make_compressed_plist_2d(vec.size(), 3);
+
+    H5::DataSet dataset = group.createDataSet(
+        dataset_name, H5::PredType::NATIVE_DOUBLE, dataspace, plist);
+    dataset.write(vec.data(), H5::PredType::NATIVE_DOUBLE);
+    dataset.close();
+}
 
 void HDF5Writer::set_attr_double(H5::H5Object& obj, const char* attr_name,
                                  double value) {
@@ -40,46 +115,6 @@ void HDF5Writer::set_attr_string(H5::H5Object& obj, const char* attr_name,
     H5::Attribute attr = obj.createAttribute(attr_name, str_type, scalar_space);
     attr.write(str_type, str.c_str());
     attr.close();
-}
-
-void HDF5Writer::write_particle_vec(H5::Group& group, const char* dataset_name,
-                                    const std::vector<double>& vec) {
-    hsize_t dims[1] = {vec.size()};
-    H5::DataSpace dataspace(1, dims);
-    H5::DataSet dataset = group.createDataSet(
-        dataset_name, H5::PredType::NATIVE_DOUBLE, dataspace);
-    dataset.write(vec.data(), H5::PredType::NATIVE_DOUBLE);
-    dataset.close();
-}
-
-void HDF5Writer::write_particle_vec(H5::Group& group, const char* dataset_name,
-                                    const std::vector<uint8_t>& vec) {
-    hsize_t dims[1] = {vec.size()};
-    H5::DataSpace dataspace(1, dims);
-    H5::DataSet dataset = group.createDataSet(
-        dataset_name, H5::PredType::NATIVE_UINT8, dataspace);
-    if (!vec.empty()) {
-        dataset.write(vec.data(), H5::PredType::NATIVE_UINT8);
-    }
-    dataset.close();
-}
-
-void HDF5Writer::write_particle_vec3d(H5::Group& group,
-                                      const char* dataset_name,
-                                      const std::vector<Eigen::Vector3d>& vec) {
-    if (vec.empty()) return;
-
-    // Create a 2D dataset: N particles x 3 spatial components
-    hsize_t dims[2] = {vec.size(), 3};
-    H5::DataSpace dataspace(2, dims);
-
-    H5::DataSet dataset = group.createDataSet(
-        dataset_name, H5::PredType::NATIVE_DOUBLE, dataspace);
-
-    // vec.data() returns a pointer to the contiguous block of Eigen::Vector3d
-    // structs
-    dataset.write(vec.data(), H5::PredType::NATIVE_DOUBLE);
-    dataset.close();
 }
 
 HDF5Writer::HDF5Writer(const std::string& run_dir, const Config& config)

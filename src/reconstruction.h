@@ -31,6 +31,7 @@ struct ParticleState {
     double rho;       // Comoving density
     double pressure;  // Comoving pressure
     double h;         // Comoving smoothing length
+    double omega = 1.0;
 };
 
 // Represents the comoving spatial gradients for a single particle

@@ -102,6 +102,7 @@ struct Config {
     double pairwise_limiter_psi2 = 0.25;
     bool enable_metal_diffusion = true;
     double metal_diffusion_coeff = 0.05;
+    double dual_metric_epsilon = 0.08;
 
     // Thermodynamics
     double gamma = 5.0 / 3.0;
@@ -206,8 +207,8 @@ struct Config {
     Vec3 domain_size;
     static constexpr double density_floor = 1e-12;
     static constexpr double max_expansion_step = 0.01;
-    static constexpr double omega_min = 0.5;
-    static constexpr double omega_max = 2.0;
+    static constexpr double omega_min = 0.25;
+    static constexpr double omega_max = 10.0;
 #ifdef USE_GPU
     static constexpr bool using_GPU = true;
 #else

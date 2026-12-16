@@ -203,6 +203,8 @@ void Config::load(const std::string& filename) {
         "hydro", "enable_metal_diffusion", enable_metal_diffusion);
     metal_diffusion_coeff = config_file.get_double(
         "hydro", "metal_diffusion_coeff", metal_diffusion_coeff);
+    dual_metric_epsilon = config_file.get_double("hydro", "dual_metric_epsilon",
+                                                 dual_metric_epsilon);
 
     gamma = config_file.get_double("thermodynamics", "gamma", gamma);
     primordial_mu = config_file.get_double("thermodynamics", "primordial_mu",

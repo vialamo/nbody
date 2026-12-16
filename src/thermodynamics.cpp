@@ -92,20 +92,27 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
         // Project from the Kick 1 half-step to the current global time
         uint64_t ti_kicked_to = gas.ti_end[i] - (gas.ti_step[i] / 2);
 
-        // Use signed integer math, as the particle's Kick 1 target could
-        // theoretically be ahead of or behind the current global time if it is
-        // a sleeping particle
-        int64_t ti_pred = static_cast<int64_t>(gas.ti_global_time) -
-                          static_cast<int64_t>(ti_kicked_to);
+        int64_t ti_pred_grav = static_cast<int64_t>(gas.ti_global_time) -
+                               static_cast<int64_t>(ti_kicked_to);
+        double dt_pred_grav = ti_pred_grav * config.timebase_to_float;
 
-        double dt_pred = ti_pred * config.timebase_to_float;
+        // Hydro is applied only in Kick 2, so vel_*[i] is at ti_start
+        uint64_t ti_start = (gas.ti_end[i] >= gas.ti_step[i])
+                                ? (gas.ti_end[i] - gas.ti_step[i])
+                                : 0ULL;
+        uint64_t ti_elapsed = (gas.ti_global_time > ti_start)
+                                  ? (gas.ti_global_time - ti_start)
+                                  : 0ULL;
+        double hydro_frac = gas.is_active[i] ? 0.5 : 1.0;
+        double dt_pred_hydro = hydro_frac * static_cast<double>(ti_elapsed) *
+                               config.timebase_to_float;
 
-        gas.vel_x_pred[i] =
-            gas.vel_x[i] + (gas.acc_x[i] + gas.hydro_acc_x[i]) * dt_pred;
-        gas.vel_y_pred[i] =
-            gas.vel_y[i] + (gas.acc_y[i] + gas.hydro_acc_y[i]) * dt_pred;
-        gas.vel_z_pred[i] =
-            gas.vel_z[i] + (gas.acc_z[i] + gas.hydro_acc_z[i]) * dt_pred;
+        gas.vel_x_pred[i] = gas.vel_x[i] + gas.acc_x[i] * dt_pred_grav +
+                            gas.hydro_acc_x[i] * dt_pred_hydro;
+        gas.vel_y_pred[i] = gas.vel_y[i] + gas.acc_y[i] * dt_pred_grav +
+                            gas.hydro_acc_y[i] * dt_pred_hydro;
+        gas.vel_z_pred[i] = gas.vel_z[i] + gas.acc_z[i] * dt_pred_grav +
+                            gas.hydro_acc_z[i] * dt_pred_hydro;
 
         // Predict the new internal energy adiabatically using the new density.
         // This captures the mechanical PdV work of the drift

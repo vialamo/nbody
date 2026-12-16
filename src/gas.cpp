@@ -261,6 +261,7 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
             hydro_dv_z[i] = 0.0;
             hydro_du[i] = 0.0;
             hydro_de[i] = 0.0;
+            hydro_dM_Z[i] = 0.0;
 
             integrator.kick_wakeup_catchup(*this, i, t_start, dt_actual, a,
                                            config);

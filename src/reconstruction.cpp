@@ -118,9 +118,13 @@ Eigen::Vector3d compute_face_area_vector(
 
     if (facenormal_dot_dp < 0.0 || ill_conditioned_i || ill_conditioned_j) {
         used_sph_fallback = true;
+        const double inv_omega_i = (p_i.omega > 0.0) ? (1.0 / p_i.omega) : 1.0;
+        const double inv_omega_j = (p_j.omega > 0.0) ? (1.0 / p_j.omega) : 1.0;
         double dW_dr_i = Kernels::cubic_spline_gradient(r, p_i.h);
         double dW_dr_j = Kernels::cubic_spline_gradient(r, p_j.h);
-        double face_area_mag = -(V_i * V_i * dW_dr_i + V_j * V_j * dW_dr_j) / r;
+        double face_area_mag = -(V_i * V_i * inv_omega_i * dW_dr_i +
+                                 V_j * V_j * inv_omega_j * dW_dr_j) /
+                               r;
         return face_area_mag * dx_vec;
     }
 
@@ -242,11 +246,11 @@ ParticleGradients compute_single_particle_gradients(
 #else
         double beta = config.gradient_limiter_beta_max;
         if (data.cond_num[i] > 0.0) {
-            const double cond_onset = std::min(10.0, 0.2 * max_condition_number);
-            beta = std::max(
-                config.gradient_limiter_beta_min,
-                config.gradient_limiter_beta_max *
-                    std::min(1.0, cond_onset / data.cond_num[i]));
+            const double cond_onset =
+                std::min(10.0, 0.2 * max_condition_number);
+            beta = std::max(config.gradient_limiter_beta_min,
+                            config.gradient_limiter_beta_max *
+                                std::min(1.0, cond_onset / data.cond_num[i]));
         }
 #endif
 
