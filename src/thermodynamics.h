@@ -23,7 +23,8 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
 
 void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double a,
                          double dt_actual, double expansion_factor,
-                         const Config& config);
+                         double grav_work, double drag_work,
+                         const Config& config, Integrator::KickWork& work);
 
 double get_u_floor(double a, const Config& config);
 double get_pressure_floor(double a, const Config& config);

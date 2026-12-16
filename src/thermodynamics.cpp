@@ -231,23 +231,29 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
 
 void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double a,
                          double dt_actual, double expansion_factor,
-                         const Config& config) {
+                         double grav_work, double drag_work,
+                         const Config& config, Integrator::KickWork& work) {
+    const double m = gas.mass[i];
     const double u_floor = get_u_floor(a, config);
 
-    // Thermodynamic update using continuous rates
-    gas.u[i] += gas.du_dt[i] * dt_actual;
-    gas.total_energy[i] += gas.de_dt[i] * dt_actual;
+    double u_post = gas.u[i] + gas.du_dt[i] * dt_actual;
+    double u_cooling = u_post * expansion_factor;
+    gas.u[i] = std::max(u_post - u_cooling, 0.0);
+    work.exp_work = -drag_work + (u_cooling * m);
 
-    // Apply adiabatic expansion cooling
-    double u_cooling = gas.u[i] * expansion_factor;
-    gas.u[i] -= u_cooling;
-    gas.total_energy[i] -= u_cooling;
+    gas.total_energy[i] =
+        std::max(gas.total_energy[i] + gas.de_dt[i] * dt_actual +
+                     (grav_work / m) + (drag_work / m) - u_cooling,
+                 0.0);
 
-    // Floor enforcement to prevent crashes during the catch-up
-    gas.u[i] = std::max(gas.u[i], u_floor);
-    gas.total_energy[i] = std::max(gas.total_energy[i], u_floor);
+    work.injected_energy = 0.0;
+    if (gas.u[i] < u_floor) {
+        double injected = u_floor - gas.u[i];
+        work.injected_energy = injected * m;
+        gas.u[i] = u_floor;
+        gas.total_energy[i] += injected;
+    }
 
-    // Re-sync state
     double gamma_minus_1 = config.gamma - 1.0;
     gas.entropy[i] =
         gamma_minus_1 * gas.u[i] / std::pow(gas.rho[i], gamma_minus_1);

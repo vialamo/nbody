@@ -280,23 +280,47 @@ void enforce_boundary_conditions(SimState& state, const Config& config) {
 void Integrator::kick_wakeup_catchup(GasParticleSystem& gas, size_t i,
                                      double t_start, double dt_actual, double a,
                                      const Config& config) {
-    // Kinematic update using continuous rates computed before sleep
-    gas.vel_x[i] += (gas.acc_x[i] + gas.hydro_acc_x[i]) * dt_actual;
-    gas.vel_y[i] += (gas.acc_y[i] + gas.hydro_acc_y[i]) * dt_actual;
-    gas.vel_z[i] += (gas.acc_z[i] + gas.hydro_acc_z[i]) * dt_actual;
+    const double m = gas.mass[i];
+    const double vx_0 = gas.vel_x[i];
+    const double vy_0 = gas.vel_y[i];
+    const double vz_0 = gas.vel_z[i];
+    const double ke_0 = 0.5 * m * (vx_0 * vx_0 + vy_0 * vy_0 + vz_0 * vz_0);
 
-    // Apply Hubble Drag
+    const double vx_g = vx_0 + gas.acc_x[i] * dt_actual;
+    const double vy_g = vy_0 + gas.acc_y[i] * dt_actual;
+    const double vz_g = vz_0 + gas.acc_z[i] * dt_actual;
+    const double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
+    const double grav_work = ke_g - ke_0;
+
+    const double vx_gh = vx_g + gas.hydro_acc_x[i] * dt_actual;
+    const double vy_gh = vy_g + gas.hydro_acc_y[i] * dt_actual;
+    const double vz_gh = vz_g + gas.hydro_acc_z[i] * dt_actual;
+    const double ke_gh =
+        0.5 * m * (vx_gh * vx_gh + vy_gh * vy_gh + vz_gh * vz_gh);
+
     double drag_factor = 1.0;
     double expansion_factor = 0.0;
     Cosmology::compute_step_factors(t_start, t_start + dt_actual, config,
                                     drag_factor, expansion_factor);
 
-    gas.vel_x[i] *= drag_factor;
-    gas.vel_y[i] *= drag_factor;
-    gas.vel_z[i] *= drag_factor;
+    gas.vel_x[i] = vx_gh * drag_factor;
+    gas.vel_y[i] = vy_gh * drag_factor;
+    gas.vel_z[i] = vz_gh * drag_factor;
 
+    const double ke_new =
+        0.5 * m *
+        (gas.vel_x[i] * gas.vel_x[i] + gas.vel_y[i] * gas.vel_y[i] +
+         gas.vel_z[i] * gas.vel_z[i]);
+    const double drag_work = ke_new - ke_gh;
+
+    Integrator::KickWork work;
+    work.grav_work = grav_work;
     Thermodynamics::kick_wakeup_catchup(gas, i, a, dt_actual, expansion_factor,
-                                        config);
+                                        grav_work, drag_work, config, work);
+
+    gas.budget.gravitational_work += work.grav_work;
+    gas.budget.expansion_work += work.exp_work;
+    gas.budget.floor_injection += work.injected_energy;
 }
 
 void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
