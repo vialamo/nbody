@@ -2,8 +2,10 @@
 
 #include "constants.h"
 #include "gas.h"
-#include "integrator.h"
 
+#include <iostream>
+
+extern uint64_t global_ti_dt;
 namespace Thermodynamics {
 void initialize_primitive_variables(GasParticleSystem& gas,
                                     const Config& config, double a) {
@@ -37,7 +39,7 @@ void initialize_primitive_variables(GasParticleSystem& gas,
             gas.total_energy[i] += injected_u;
         }
 
-        // Always sync entropy and pressure to the current valid state
+        // Sync entropy and pressure to the current valid state
         gas.entropy[i] =
             gamma_minus_1 * u_temp / std::pow(gas.rho[i], gamma_minus_1);
         gas.pressure[i] = gamma_minus_1 * gas.rho[i] * u_temp;
@@ -79,33 +81,43 @@ double get_eos_pressure_code(double rho_code, double a, const Config& config) {
     return p_eos_code;
 }
 
+
 void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
                                  double a) {
     if (gas.num_particles == 0) return;
 
+    uint64_t ti_dt = global_ti_dt;
+    
+    std::cout << ti_dt << std::endl;
     const double gamma_minus_1 = config.gamma - 1.0;
     const double u_floor =
         get_internal_energy_from_temp(config.temp_floor_k, a, config);
 
+    const uint64_t eff_ti_dt =
+        (ti_dt > 0 || gas.ti_global_time == 0 ||
+         config.individual_particle_timesteps)
+            ? ti_dt
+            : gas.ti_step[0];
+    const double half_dt_sub =
+        0.5 * static_cast<double>(eff_ti_dt) * config.timebase_to_float;
+
 #pragma omp parallel for schedule(static)
     for (size_t i = 0; i < gas.num_particles; ++i) {
-        // Project from the Kick 1 half-step to the current global time
-        uint64_t ti_kicked_to = gas.ti_end[i] - (gas.ti_step[i] / 2);
-
-        int64_t ti_pred_grav = static_cast<int64_t>(gas.ti_global_time) -
-                               static_cast<int64_t>(ti_kicked_to);
-        double dt_pred_grav = ti_pred_grav * config.timebase_to_float;
-
-        // Hydro is applied only in Kick 2, so vel_*[i] is at ti_start
         uint64_t ti_start = (gas.ti_end[i] >= gas.ti_step[i])
                                 ? (gas.ti_end[i] - gas.ti_step[i])
                                 : 0ULL;
         uint64_t ti_elapsed = (gas.ti_global_time > ti_start)
                                   ? (gas.ti_global_time - ti_start)
                                   : 0ULL;
-        double hydro_frac = gas.is_active[i] ? 0.5 : 1.0;
-        double dt_pred_hydro = hydro_frac * static_cast<double>(ti_elapsed) *
-                               config.timebase_to_float;
+        double dt_elapsed =
+            static_cast<double>(ti_elapsed) * config.timebase_to_float;
+        double half_dt_step =
+            0.5 * static_cast<double>(gas.ti_step[i]) * config.timebase_to_float;
+
+        // Target time relative to ti_start[i]: midpoint of current macro sub-step
+        double dt_target = std::max(0.0, dt_elapsed - half_dt_sub);
+        double dt_pred_hydro = dt_target;
+        double dt_pred_grav = dt_target - half_dt_step;
 
         gas.vel_x_pred[i] = gas.vel_x[i] + gas.acc_x[i] * dt_pred_grav +
                             gas.hydro_acc_x[i] * dt_pred_hydro;
@@ -147,7 +159,7 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
                                   double drag_work, double dt,
                                   double expansion_factor, double a,
                                   const Config& config, bool is_kick1,
-                                  Integrator::KickWork& work) {
+                                  KickWork& work) {
     constexpr double min_energy = 0.0;
     const double gamma_minus_1 = config.gamma - 1.0;
     const double m = gas.mass[i];
@@ -225,39 +237,6 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
     // Finalize Entropy and Pressure to match internal energy
     gas.entropy[i] = gamma_minus_1 * gas.u[i] / std::pow(rho, gamma_minus_1);
     gas.pressure[i] = gamma_minus_1 * rho * gas.u[i];
-    double p_eos = Thermodynamics::get_eos_pressure_code(gas.rho[i], a, config);
-    gas.pressure[i] = std::max(gas.pressure[i], p_eos);
-}
-
-void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double a,
-                         double dt_actual, double expansion_factor,
-                         double grav_work, double drag_work,
-                         const Config& config, Integrator::KickWork& work) {
-    const double m = gas.mass[i];
-    const double u_floor = get_u_floor(a, config);
-
-    double u_post = gas.u[i] + gas.du_dt[i] * dt_actual;
-    double u_cooling = u_post * expansion_factor;
-    gas.u[i] = std::max(u_post - u_cooling, 0.0);
-    work.exp_work = -drag_work + (u_cooling * m);
-
-    gas.total_energy[i] =
-        std::max(gas.total_energy[i] + gas.de_dt[i] * dt_actual +
-                     (grav_work / m) + (drag_work / m) - u_cooling,
-                 0.0);
-
-    work.injected_energy = 0.0;
-    if (gas.u[i] < u_floor) {
-        double injected = u_floor - gas.u[i];
-        work.injected_energy = injected * m;
-        gas.u[i] = u_floor;
-        gas.total_energy[i] += injected;
-    }
-
-    double gamma_minus_1 = config.gamma - 1.0;
-    gas.entropy[i] =
-        gamma_minus_1 * gas.u[i] / std::pow(gas.rho[i], gamma_minus_1);
-    gas.pressure[i] = gamma_minus_1 * gas.rho[i] * gas.u[i];
     double p_eos = Thermodynamics::get_eos_pressure_code(gas.rho[i], a, config);
     gas.pressure[i] = std::max(gas.pressure[i], p_eos);
 }

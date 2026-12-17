@@ -398,9 +398,22 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     double de_dt_j = Rate_energy / p_j.mass;
 
                     // Determine the interaction timestep (minimum of both)
-                    double dt_i = gas.ti_step[i] * config.timebase_to_float;
-                    double dt_j = gas.ti_step[j] * config.timebase_to_float;
-                    double dt_int = std::min(dt_i, dt_j);
+                    const uint64_t ti_start_i =
+                        (gas.ti_end[i] >= gas.ti_step[i])
+                            ? (gas.ti_end[i] - gas.ti_step[i])
+                            : 0ULL;
+                    const uint64_t ti_start_j =
+                        (gas.ti_end[j] >= gas.ti_step[j])
+                            ? (gas.ti_end[j] - gas.ti_step[j])
+                            : 0ULL;
+                    const uint64_t ti_last_pair =
+                        std::max(ti_start_i, ti_start_j);
+                    const uint64_t ti_int =
+                        (gas.ti_global_time > ti_last_pair)
+                            ? (gas.ti_global_time - ti_last_pair)
+                            : 0ULL;
+                    const double dt_int =
+                        static_cast<double>(ti_int) * config.timebase_to_float;
 
                     if (config.enable_metal_diffusion) {
                         const double D_i = gas.diff_coeff[i];

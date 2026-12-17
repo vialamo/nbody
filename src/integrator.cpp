@@ -16,6 +16,8 @@
 #include "thermodynamics.h"
 #include "types.h"
 
+uint64_t global_ti_dt = 0;
+
 namespace {
 // Inside anonymous namespace in integrator.cpp:
 inline bool get_particle_kick_window(const Config& config,
@@ -277,49 +279,32 @@ void enforce_boundary_conditions(SimState& state, const Config& config) {
 }
 }  // namespace
 
-void Integrator::kick_wakeup_catchup(GasParticleSystem& gas, size_t i,
-                                     double t_start, double dt_actual, double a,
-                                     const Config& config) {
-    const double m = gas.mass[i];
-    const double vx_0 = gas.vel_x[i];
-    const double vy_0 = gas.vel_y[i];
-    const double vz_0 = gas.vel_z[i];
-    const double ke_0 = 0.5 * m * (vx_0 * vx_0 + vy_0 * vy_0 + vz_0 * vz_0);
-
-    const double vx_g = vx_0 + gas.acc_x[i] * dt_actual;
-    const double vy_g = vy_0 + gas.acc_y[i] * dt_actual;
-    const double vz_g = vz_0 + gas.acc_z[i] * dt_actual;
-    const double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
-    const double grav_work = ke_g - ke_0;
-
-    const double vx_gh = vx_g + gas.hydro_acc_x[i] * dt_actual;
-    const double vy_gh = vy_g + gas.hydro_acc_y[i] * dt_actual;
-    const double vz_gh = vz_g + gas.hydro_acc_z[i] * dt_actual;
-    const double ke_gh =
-        0.5 * m * (vx_gh * vx_gh + vy_gh * vy_gh + vz_gh * vz_gh);
+void Integrator::reapply_wakeup_kick1(GasParticleSystem& gas, size_t i,
+                                      uint64_t ti_start, uint64_t ti_step_new,
+                                      double a, const Config& config) {
+    const double tb = config.timebase_to_float;
+    const double t0 = static_cast<double>(ti_start) * tb;
+    const double half_dt = 0.5 * static_cast<double>(ti_step_new) * tb;
+    const double t1 = t0 + half_dt;
 
     double drag_factor = 1.0;
     double expansion_factor = 0.0;
-    Cosmology::compute_step_factors(t_start, t_start + dt_actual, config,
-                                    drag_factor, expansion_factor);
+    Cosmology::compute_step_factors(t0, t1, config, drag_factor,
+                                    expansion_factor);
 
-    gas.vel_x[i] = vx_gh * drag_factor;
-    gas.vel_y[i] = vy_gh * drag_factor;
-    gas.vel_z[i] = vz_gh * drag_factor;
+    KickWork work;
+    auto kin = apply_velocity_kicks(gas, i, half_dt, drag_factor, true);
+    work.grav_work = kin.grav_work;
 
-    const double ke_new =
-        0.5 * m *
-        (gas.vel_x[i] * gas.vel_x[i] + gas.vel_y[i] * gas.vel_y[i] +
-         gas.vel_z[i] * gas.vel_z[i]);
-    const double drag_work = ke_new - ke_gh;
+    Thermodynamics::kick_particle_thermodynamics(
+        gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
+        expansion_factor, a, config, true, work);
 
-    Integrator::KickWork work;
-    work.grav_work = grav_work;
-    Thermodynamics::kick_wakeup_catchup(gas, i, a, dt_actual, expansion_factor,
-                                        grav_work, drag_work, config, work);
-
+    gas.snap_kick1_work[i] = work;
     gas.budget.gravitational_work += work.grav_work;
     gas.budget.expansion_work += work.exp_work;
+    gas.budget.def_switch += work.def_energy;
+    gas.budget.entropy_switch += work.entropy_energy;
     gas.budget.floor_injection += work.injected_energy;
 }
 
@@ -372,7 +357,7 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
             const double drag_factor = cached_drag;
             const double expansion_factor = cached_exp;
 
-            Integrator::KickWork work;
+            KickWork work;
 
             // Kinematics (In-place velocity updates & mechanical work)
             auto kin =
@@ -383,6 +368,10 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
             Thermodynamics::kick_particle_thermodynamics(
                 gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
                 expansion_factor, a, config, is_kick1, work);
+
+            if (is_kick1) {
+                gas.snap_kick1_work[i] = work;
+            }
 
             // Passive scalar (metal) diffusion update
             if (!is_kick1) {
@@ -514,6 +503,9 @@ void Integrator::apply_kick(SimState& state, uint64_t ti_dt,
 
 void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
                           Diagnostics& diag) {
+                          
+    global_ti_dt = ti_dt;
+
     // Clock sync and wake-ups
     {
         ScopedTimer timer(diag, TimerRegion::Sync);

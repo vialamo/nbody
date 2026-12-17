@@ -84,6 +84,7 @@ class GasParticleSystem : public ParticleBase {
     std::vector<double> snap_total_energy;
     std::vector<double> snap_pressure;
     std::vector<double> snap_entropy;
+    std::vector<KickWork> snap_kick1_work;
 
     double min_h_cap;
 
@@ -136,6 +137,7 @@ class GasParticleSystem : public ParticleBase {
     // Reusable scratch buffers for sort_arrays()
     std::vector<Eigen::Vector3d> scratch_vec3;
     std::vector<Eigen::Matrix3d> scratch_mat3;
+    std::vector<KickWork> scratch_kick_work;
 
     uint64_t next_id = 0;
 };

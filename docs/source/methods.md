@@ -535,7 +535,7 @@ The code uses a second-order Kick-Drift-Kick (KDK) leapfrog integrator. For a st
 
 A hierarchical block timestep scheme (Springel 2005) assigns each particle a power-of-two integer timestep from a global hierarchy with $2^{30}$ ticks spanning the base dynamical step.
 
-The timestep limiter of Saitoh & Makino (2009) is enforced: if neighboring gas particles differ in timestep by more than a factor of 4, inactive neighbors are flagged for forced wake-up. On the next sync, woken particles roll back to their saved pre-sleep state and perform a catch-up kick over the exact elapsed sleep interval.
+The timestep limiter of Saitoh & Makino (2009) is enforced: if neighboring gas particles differ in timestep by more than a factor of 4, inactive neighbors are flagged for forced wake-up. On the next sync, woken particles roll back to their saved pre-sleep state and perform a catch-up kick over the sleep interval.
 
 ### 11.3 Timestep Criteria
 

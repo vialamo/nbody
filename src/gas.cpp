@@ -63,6 +63,7 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     snap_total_energy.reserve(config.num_gas_particles);
     snap_pressure.reserve(config.num_gas_particles);
     snap_entropy.reserve(config.num_gas_particles);
+    snap_kick1_work.reserve(config.num_gas_particles);
 
     id.reserve(config.num_gas_particles);
 }
@@ -132,6 +133,7 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     snap_total_energy.push_back(0.0);
     snap_pressure.push_back(0.0);
     snap_entropy.push_back(0.0);
+    snap_kick1_work.push_back({});
 
     id.push_back(next_id++);
 }
@@ -195,6 +197,9 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(needs_wakeup, scratch_uint8, sorted_indices);
     permute_array(id, scratch_uint64, sorted_indices);
 
+    // Other
+    permute_array(snap_kick1_work, scratch_kick_work, sorted_indices);
+
 #ifdef USE_DUAL_METRIC_MFM
     permute_array(B_face_matrix, scratch_mat3, sorted_indices);
     permute_array(stencil_quality, scratch_double, sorted_indices);
@@ -239,9 +244,11 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
     // Process wakeups from previous cycle
     for (size_t i = 0; i < num_particles; ++i) {
         if (needs_wakeup[i]) {
-            uint64_t ti_start_old = ti_end[i] - ti_step[i];
+            const uint64_t ti_start_old =
+                (ti_end[i] >= ti_step[i]) ? (ti_end[i] - ti_step[i]) : 0ULL;
+            const uint64_t ti_step_new = new_ti_global_time - ti_start_old;
 
-            // Restore state to the beginning of sleep (ti_start_old)
+            // Restore state to ti_start_old and roll back old Kick-1 budget
             vel_x[i] = snap_vel_x[i];
             vel_y[i] = snap_vel_y[i];
             vel_z[i] = snap_vel_z[i];
@@ -250,25 +257,20 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
             pressure[i] = snap_pressure[i];
             entropy[i] = snap_entropy[i];
 
-            // Calculate exact time asleep to catch up to current clock
-            uint64_t ti_actual_asleep = ti_global_time - ti_start_old;
-            double dt_actual = ti_actual_asleep * config.timebase_to_float;
-            double t_start = ti_start_old * config.timebase_to_float;
+            budget.gravitational_work -= snap_kick1_work[i].grav_work;
+            budget.expansion_work -= snap_kick1_work[i].exp_work;
+            budget.def_switch -= snap_kick1_work[i].def_energy;
+            budget.entropy_switch -= snap_kick1_work[i].entropy_energy;
+            budget.floor_injection -= snap_kick1_work[i].injected_energy;
 
-            // Discard the accumulated impulses
-            hydro_dv_x[i] = 0.0;
-            hydro_dv_y[i] = 0.0;
-            hydro_dv_z[i] = 0.0;
-            hydro_du[i] = 0.0;
-            hydro_de[i] = 0.0;
-            hydro_dM_Z[i] = 0.0;
-
-            integrator.kick_wakeup_catchup(*this, i, t_start, dt_actual, a,
-                                           config);
-
-            changed_timestep[i] = (ti_step[i] == ti_dt ? 0 : 1);
-            ti_step[i] = ti_dt;
+            // Shorten step to end at new_ti_global_time while preserving
+            // ti_start_old and all accumulated hydro_dv / hydro_du / hydro_de
+            ti_step[i] = ti_step_new;
             ti_end[i] = new_ti_global_time;
+            changed_timestep[i] = 1;
+
+            integrator.reapply_wakeup_kick1(*this, i, ti_start_old, ti_step_new,
+                                            a, config);
 
             diag.forced_wakeup++;
             needs_wakeup[i] = 0;
@@ -339,7 +341,13 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
         (ti_global_time > 0) ? (ti_global_time & (~ti_global_time + 1))
                              : TimeConstants::TIMEBASE;
 
+//#define TIMESTEP_DEBUG_CAP
+#ifdef  TIMESTEP_DEBUG_CAP
+    uint64_t min_ti_bin = TimeConstants::TIMEBASE;
+#pragma omp parallel for schedule(dynamic, 64) reduction(min : min_ti_bin)
+#else
 #pragma omp parallel for schedule(dynamic, 64)
+#endif
     for (size_t k = 0; k < num_active; ++k) {
         size_t i = active_indices[k];
 
@@ -361,9 +369,14 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
             dt_ideal = std::min(dt_ideal, dt_grav);
         }
 
-        // CFL Timestep (Using cached signal velocity from compute_hydro_forces)
-        if (v_sig_max[i] > HydroSolver::MIN_SIGNAL_VELOCITY) {
-            double dt_cfl = (h[i] / v_sig_max[i]) * config.hydro_courant_factor;
+        // CFL Timestep (include post-Kick2 / cooling / feedback sound speed)
+        const double c_s_i =
+            (rho[i] > 0.0 && pressure[i] > 0.0)
+                ? std::sqrt(config.gamma * pressure[i] / rho[i])
+                : 0.0;
+        const double v_sig = std::max(v_sig_max[i], 2.0 * c_s_i);
+        if (v_sig > HydroSolver::MIN_SIGNAL_VELOCITY) {
+            double dt_cfl = (h[i] / v_sig) * config.hydro_courant_factor;
             dt_ideal = std::min(dt_ideal, dt_cfl);
         }
 
@@ -391,10 +404,42 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
         }
 
         // Update
-        changed_timestep[i] = (ti_step[i] == ti_bin ? 0 : 1);
+        changed_timestep[i] =
+            (changed_timestep[i] || ti_step[i] != ti_bin) ? 1 : 0;
+        ti_step[i] = ti_bin;
+        ti_end[i] = ti_global_time + ti_bin;
+        #ifdef  TIMESTEP_DEBUG_CAP
+        min_ti_bin = std::min(min_ti_bin, ti_bin);
+        #endif
+    }
+    
+#ifdef  TIMESTEP_DEBUG_CAP
+    // Temporary debug cap:
+    //   1 -> all gas particles awake every cycle (lockstep power-of-two bins)
+    //   2 -> allow at most 1 bin level of sleeping (2x spread)
+    //   4 -> allow at most 2 bin levels of sleeping (4x spread), etc.
+    constexpr uint64_t DEBUG_MAX_BIN_SPREAD = 16;
+    const uint64_t max_allowed_bin =
+        (min_ti_bin <= TimeConstants::TIMEBASE / DEBUG_MAX_BIN_SPREAD)
+            ? (min_ti_bin * DEBUG_MAX_BIN_SPREAD)
+            : TimeConstants::TIMEBASE;
+    
+    #pragma omp parallel for schedule(static)
+    for (size_t k = 0; k < num_active; ++k) {
+        size_t i = active_indices[k];
+        uint64_t ti_bin = std::min(ti_step[i], max_allowed_bin);
+
+        if (ti_bin == 1 && ti_global_time > 0) {
+#pragma omp atomic
+            diag.particles_at_min_dt++;
+        }
+
+        changed_timestep[i] =
+            (changed_timestep[i] || ti_step[i] != ti_bin) ? 1 : 0;
         ti_step[i] = ti_bin;
         ti_end[i] = ti_global_time + ti_bin;
     }
+#endif
 }
 
 void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
@@ -418,7 +463,6 @@ void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
     const uint64_t max_system_ti_step =
         static_cast<uint64_t>(config.fixed_dt / config.timebase_to_float);
     const bool is_bootstrap = (ti_global_time == 0);
-    const uint64_t active_horizon = ti_global_time + ti_dt;
     const uint64_t max_aligned = (ti_global_time > 0)
                                      ? (ti_global_time & (~ti_global_time + 1))
                                      : std::numeric_limits<uint64_t>::max();
@@ -430,7 +474,7 @@ void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
         if (is_bootstrap) {
             was_changed[i] = 1;
             changed_timestep[i] = 0;
-        } else if (changed_timestep[i] && ti_end[i] <= active_horizon) {
+        } else if (changed_timestep[i]) {
             was_changed[i] = 1;
             changed_timestep[i] = 0;
         } else {
@@ -451,14 +495,16 @@ void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
 
 #pragma omp for schedule(dynamic, 64) nowait
         for (size_t i = 0; i < num_particles; ++i) {
-            if (!was_changed[i]) continue;
+            const uint64_t max_tj_allowed =
+                calc_ti_step[i] * TimeConstants::MAX_NGB_TIME_FACTOR;
+            if (!was_changed[i] && max_tj_allowed >= max_system_ti_step) {
+                continue;
+            }
 
             const double search_sq = h[i] * h[i];
             const double px = pos_x[i];
             const double py = pos_y[i];
             const double pz = pos_z[i];
-            const uint64_t max_tj_allowed =
-                calc_ti_step[i] * TimeConstants::MAX_NGB_TIME_FACTOR;
             uint64_t min_ti_allowed = calc_ti_step[i];
 
             LBVH::traverse(
@@ -498,16 +544,22 @@ void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
     }
 
     // Commit collected limits
+    const uint64_t new_ti_global_time = ti_global_time + ti_dt;
     for (const auto& ev : all_events) {
         const int idx = ev.target_idx;
-        if (is_active[idx]) {
-            const uint64_t new_t = std::min(ev.max_allowed, max_aligned);
+        const uint64_t ti_start_idx =
+            (ti_end[idx] >= ti_step[idx]) ? (ti_end[idx] - ti_step[idx]) : 0ULL;
+
+        if (ti_start_idx == ti_global_time) {
+            const uint64_t new_t =
+                std::max(ti_dt, std::min(ev.max_allowed, max_aligned));
             if (new_t < ti_step[idx]) {
                 changed_timestep[idx] = 1;
                 ti_step[idx] = new_t;
                 ti_end[idx] = ti_global_time + new_t;
             }
-        } else {
+        } else if (ev.max_allowed < ti_step[idx] &&
+                   ti_end[idx] > new_ti_global_time) {
             needs_wakeup[idx] = 1;
         }
     }
@@ -577,6 +629,7 @@ void GasParticleSystem::remove_particles(
         swap_and_pop(snap_total_energy, idx, n);
         swap_and_pop(snap_pressure, idx, n);
         swap_and_pop(snap_entropy, idx, n);
+        swap_and_pop(snap_kick1_work, idx, n);
         swap_and_pop(n_enc_final, idx, n);
         swap_and_pop(id, idx, n);
 
@@ -588,7 +641,7 @@ void GasParticleSystem::remove_particles(
         num_particles--;
     }
 
-    // Rebuild active_indices so downstream calls in KDK_step see valid indices
+    // Rebuild active_indices
     active_indices.clear();
     for (size_t i = 0; i < num_particles; ++i) {
         if (is_active[i]) {

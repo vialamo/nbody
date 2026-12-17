@@ -14,20 +14,13 @@ class GasParticleSystem;
 
 class Integrator {
    public:
-    struct KickWork {
-        double grav_work = 0.0;
-        double exp_work = 0.0;
-        double def_energy = 0.0;
-        double entropy_energy = 0.0;
-        double injected_energy = 0.0;
-    };
-
     void initialize(SimState& state, const Config& config);
     void KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
                   Diagnostics& diag);
 
-    void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double t_start,
-                             double dt_actual, double a, const Config& config);
+    void reapply_wakeup_kick1(GasParticleSystem& gas, size_t i,
+                              uint64_t ti_start, uint64_t ti_step_new, double a,
+                              const Config& config);
 
     Integrator() = default;
     ~Integrator() = default;

@@ -152,11 +152,13 @@ void SimulationEngine::step() {
         snapshot_count++;
 
         if (config.expanding_universe) {
-            while (next_output_a <= state.scale_factor) {
+            while (next_output_a - (config.timebase_to_float / 2.0) <=
+                   state.scale_factor) {
                 next_output_a += config.save_HDF5_every_delta_a;
             }
         } else {
-            while (next_output_a <= state.total_time) {
+            while (next_output_a - (config.timebase_to_float / 2.0) <=
+                   state.total_time) {
                 next_output_a += config.save_HDF5_every_delta_a;
             }
         }

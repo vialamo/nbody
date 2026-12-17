@@ -434,6 +434,9 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
             Thermodynamics::get_eos_pressure_code(rho_new, a, config);
         const double du_sn = d.dE_sn * inv_m_new;
 
+        const bool is_sleeping =
+            config.individual_particle_timesteps && !gas.is_active[j];
+
         if (d.dm > 0.0) {
             const double dp_sq =
                 d.dp_x * d.dp_x + d.dp_y * d.dp_y + d.dp_z * d.dp_z;
@@ -446,7 +449,9 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
 
             double u_new = (m_old * gas.u[j] + e_rel_therm) * inv_m_new;
             if (u_new < u_floor) {
-                step_floor_injection += (u_floor - u_new) * m_new;
+                if (!is_sleeping) {
+                    step_floor_injection += (u_floor - u_new) * m_new;
+                }
                 u_new = u_floor;
             }
             u_new += du_sn;
@@ -472,8 +477,16 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
         gas.v_sig_max[j] = std::max(gas.v_sig_max[j], 2.0 * c_s_new);
 
         // Sleeping particle snapshot sync & wake-up flag
-        if (config.individual_particle_timesteps && !gas.is_active[j]) {
+        if (is_sleeping) {
             if (d.dm > 0.0) {
+                // Rescale preserved specific hydro impulses from m_old to m_new
+                const double mass_ratio = m_old * inv_m_new;
+                gas.hydro_dv_x[j] *= mass_ratio;
+                gas.hydro_dv_y[j] *= mass_ratio;
+                gas.hydro_dv_z[j] *= mass_ratio;
+                gas.hydro_du[j] *= mass_ratio;
+                gas.hydro_de[j] *= mass_ratio;
+
                 // Shift relative momentum & KE sums from v0 frame to snap_vel
                 // frame
                 const double wx = v0x - gas.snap_vel_x[j];
@@ -496,10 +509,12 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 const double svy_new = gas.snap_vel_y[j] + sdp_y * inv_m_new;
                 const double svz_new = gas.snap_vel_z[j] + sdp_z * inv_m_new;
 
-                const double su_new =
-                    std::max((m_old * gas.snap_u[j] + s_e_rel) * inv_m_new,
-                             u_floor) +
-                    du_sn;
+                double su_new = (m_old * gas.snap_u[j] + s_e_rel) * inv_m_new;
+                if (su_new < u_floor) {
+                    step_floor_injection += (u_floor - su_new) * m_new;
+                    su_new = u_floor;
+                }
+                su_new += du_sn;
 
                 gas.snap_vel_x[j] = svx_new;
                 gas.snap_vel_y[j] = svy_new;

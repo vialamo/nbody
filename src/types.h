@@ -16,6 +16,14 @@ struct Vec3i {
     int x, y, z;
 };
 
+struct KickWork {
+    double grav_work = 0.0;
+    double exp_work = 0.0;
+    double def_energy = 0.0;
+    double entropy_energy = 0.0;
+    double injected_energy = 0.0;
+};
+
 struct CIC_Data {
     int ix, iy, iz;
     // 8 weights for the 8 corners of a 3D cube

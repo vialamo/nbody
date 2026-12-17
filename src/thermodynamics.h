@@ -2,7 +2,7 @@
 #include <vector>
 
 #include "config.h"
-#include "integrator.h"
+#include "types.h"
 
 class GasParticleSystem;
 
@@ -19,12 +19,7 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
                                   double drag_work, double dt,
                                   double expansion_factor, double a,
                                   const Config& config, bool is_kick1,
-                                  Integrator::KickWork& work);
-
-void kick_wakeup_catchup(GasParticleSystem& gas, size_t i, double a,
-                         double dt_actual, double expansion_factor,
-                         double grav_work, double drag_work,
-                         const Config& config, Integrator::KickWork& work);
+                                  KickWork& work);
 
 double get_u_floor(double a, const Config& config);
 double get_pressure_floor(double a, const Config& config);
