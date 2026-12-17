@@ -16,8 +16,6 @@
 #include "thermodynamics.h"
 #include "types.h"
 
-uint64_t global_ti_dt = 0;
-
 namespace {
 // Inside anonymous namespace in integrator.cpp:
 inline bool get_particle_kick_window(const Config& config,
@@ -399,7 +397,8 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
 }
 
 void Integrator::compute_forces(SimState& state, const Config& config,
-                                Diagnostics& diag, bool force_pm) {
+                                Diagnostics& diag, uint64_t ti_dt,
+                                bool force_pm) {
     // Update softening
     state.gravity.update_softening(state.scale_factor, config);
 
@@ -475,7 +474,7 @@ void Integrator::compute_forces(SimState& state, const Config& config,
 
     {
         ScopedTimer hydro_timer(diag, TimerRegion::Hydro);
-        HydroSolver::step(state.gas, config, state.scale_factor);
+        HydroSolver::step(state.gas, config, state.scale_factor, ti_dt);
     }
 
     if (config.use_pp) {
@@ -503,9 +502,6 @@ void Integrator::apply_kick(SimState& state, uint64_t ti_dt,
 
 void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
                           Diagnostics& diag) {
-                          
-    global_ti_dt = ti_dt;
-
     // Clock sync and wake-ups
     {
         ScopedTimer timer(diag, TimerRegion::Sync);
@@ -530,7 +526,7 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
     state.total_time = state.ti_total_time * config.timebase_to_float;
 
     Cosmology::update(state, config);
-    compute_forces(state, config, diag);
+    compute_forces(state, config, diag, ti_dt);
 
     // KICK 2 (Half step)
     {
@@ -583,7 +579,7 @@ void Integrator::initialize(SimState& state, const Config& config) {
     state.stars.sync_and_activate(0, config);
 
     Diagnostics dummy_diag;
-    compute_forces(state, config, dummy_diag, true);
+    compute_forces(state, config, dummy_diag, 0, true);
 
     update_timesteps(state, config);
 

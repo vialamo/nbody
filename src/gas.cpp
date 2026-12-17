@@ -341,8 +341,8 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
         (ti_global_time > 0) ? (ti_global_time & (~ti_global_time + 1))
                              : TimeConstants::TIMEBASE;
 
-//#define TIMESTEP_DEBUG_CAP
-#ifdef  TIMESTEP_DEBUG_CAP
+// #define TIMESTEP_DEBUG_CAP
+#ifdef TIMESTEP_DEBUG_CAP
     uint64_t min_ti_bin = TimeConstants::TIMEBASE;
 #pragma omp parallel for schedule(dynamic, 64) reduction(min : min_ti_bin)
 #else
@@ -408,12 +408,12 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
             (changed_timestep[i] || ti_step[i] != ti_bin) ? 1 : 0;
         ti_step[i] = ti_bin;
         ti_end[i] = ti_global_time + ti_bin;
-        #ifdef  TIMESTEP_DEBUG_CAP
+#ifdef TIMESTEP_DEBUG_CAP
         min_ti_bin = std::min(min_ti_bin, ti_bin);
-        #endif
+#endif
     }
-    
-#ifdef  TIMESTEP_DEBUG_CAP
+
+#ifdef TIMESTEP_DEBUG_CAP
     // Temporary debug cap:
     //   1 -> all gas particles awake every cycle (lockstep power-of-two bins)
     //   2 -> allow at most 1 bin level of sleeping (2x spread)
@@ -423,8 +423,8 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
         (min_ti_bin <= TimeConstants::TIMEBASE / DEBUG_MAX_BIN_SPREAD)
             ? (min_ti_bin * DEBUG_MAX_BIN_SPREAD)
             : TimeConstants::TIMEBASE;
-    
-    #pragma omp parallel for schedule(static)
+
+#pragma omp parallel for schedule(static)
     for (size_t k = 0; k < num_active; ++k) {
         size_t i = active_indices[k];
         uint64_t ti_bin = std::min(ti_step[i], max_allowed_bin);

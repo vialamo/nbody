@@ -500,8 +500,9 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
     gas.diag.riemann_failed += riemann_failed_cases;
 }
 
-void step(GasParticleSystem& gas, const Config& config, double a) {
-    Thermodynamics::predict_primitive_variables(gas, config, a);
+void step(GasParticleSystem& gas, const Config& config, double a,
+          uint64_t di_dt) {
+    Thermodynamics::predict_primitive_variables(gas, config, a, di_dt);
     compute_gradients(gas, config);
     compute_forces(gas, config, a);
 }

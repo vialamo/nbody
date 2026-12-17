@@ -3,9 +3,6 @@
 #include "constants.h"
 #include "gas.h"
 
-#include <iostream>
-
-extern uint64_t global_ti_dt;
 namespace Thermodynamics {
 void initialize_primitive_variables(GasParticleSystem& gas,
                                     const Config& config, double a) {
@@ -81,23 +78,18 @@ double get_eos_pressure_code(double rho_code, double a, const Config& config) {
     return p_eos_code;
 }
 
-
 void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
-                                 double a) {
+                                 double a, uint64_t ti_dt) {
     if (gas.num_particles == 0) return;
 
-    uint64_t ti_dt = global_ti_dt;
-    
-    std::cout << ti_dt << std::endl;
     const double gamma_minus_1 = config.gamma - 1.0;
     const double u_floor =
         get_internal_energy_from_temp(config.temp_floor_k, a, config);
 
-    const uint64_t eff_ti_dt =
-        (ti_dt > 0 || gas.ti_global_time == 0 ||
-         config.individual_particle_timesteps)
-            ? ti_dt
-            : gas.ti_step[0];
+    const uint64_t eff_ti_dt = (ti_dt > 0 || gas.ti_global_time == 0 ||
+                                config.individual_particle_timesteps)
+                                   ? ti_dt
+                                   : gas.ti_step[0];
     const double half_dt_sub =
         0.5 * static_cast<double>(eff_ti_dt) * config.timebase_to_float;
 
@@ -111,10 +103,11 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
                                   : 0ULL;
         double dt_elapsed =
             static_cast<double>(ti_elapsed) * config.timebase_to_float;
-        double half_dt_step =
-            0.5 * static_cast<double>(gas.ti_step[i]) * config.timebase_to_float;
+        double half_dt_step = 0.5 * static_cast<double>(gas.ti_step[i]) *
+                              config.timebase_to_float;
 
-        // Target time relative to ti_start[i]: midpoint of current macro sub-step
+        // Target time relative to ti_start[i]: midpoint of current macro
+        // sub-step
         double dt_target = std::max(0.0, dt_elapsed - half_dt_sub);
         double dt_pred_hydro = dt_target;
         double dt_pred_grav = dt_target - half_dt_step;

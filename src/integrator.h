@@ -31,7 +31,8 @@ class Integrator {
     void apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt, double a,
                         const Config& config, bool is_kick1);
     void compute_forces(SimState& state, const Config& config,
-                        Diagnostics& diag, bool force_pm = false);
+                        Diagnostics& diag, uint64_t ti_dt = 0,
+                        bool force_pm = false);
 
     uint64_t spatial_sort_counter = 0;
 
