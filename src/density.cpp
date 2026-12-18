@@ -301,53 +301,12 @@ inline double invert_symmetric_and_compute_condition(const SymMatrix3d& E,
 double build_matrix_and_compute_condition(const GasParticleSystem& gas,
                                           size_t particle_idx, double h,
                                           const Vec3& domain_size,
-                                          double max_cond_num, SymMatrix3d& B) {
+                                          SymMatrix3d& B) {
     SymMatrix3d E;
     double weight_sum = 0.0;
     accumulate_moment_tensor(gas, particle_idx, h, domain_size, E, weight_sum);
     (void)weight_sum;
-
-// #define TIKHONOV_REGULARIZATION
-#ifndef TIKHONOV_REGULARIZATION
-    (void)max_cond_num;
     return invert_symmetric_and_compute_condition(E, B);
-#else
-    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(E.to_eigen());
-    if (solver.info() != Eigen::Success) {
-        B.setZero();
-        return -1.0;
-    }
-
-    const Eigen::Vector3d evals = solver.eigenvalues();
-    const double max_eval = evals(2);
-    if (!(max_eval > 0.0)) {
-        B.setZero();
-        return -1.0;
-    }
-
-    double cond_num = -1.0;
-    if (evals(0) > 1e-18 * max_eval) {
-        const double norm_e_sq =
-            evals(0) * evals(0) + evals(1) * evals(1) + evals(2) * evals(2);
-        const double norm_inv_sq = 1.0 / (evals(0) * evals(0)) +
-                                   1.0 / (evals(1) * evals(1)) +
-                                   1.0 / (evals(2) * evals(2));
-        cond_num = (1.0 / 3.0) * std::sqrt(norm_e_sq * norm_inv_sq);
-    }
-
-    const double relative_tolerance_factor =
-        (max_cond_num > 1.0) ? (1.0 / max_cond_num) : 1e-2;
-    const double threshold = relative_tolerance_factor * max_eval;
-    const double threshold_sq = threshold * threshold;
-    Eigen::Vector3d inv_evals;
-    for (int d = 0; d < 3; ++d) {
-        const double lam = std::max(0.0, evals(d));
-        inv_evals(d) = lam / (lam * lam + threshold_sq);
-    }
-
-    B = SymMatrix3d::from_spectral(solver.eigenvectors(), inv_evals);
-    return cond_num;
-#endif
 }
 
 #endif  // USE_DUAL_METRIC_MFM
@@ -365,9 +324,6 @@ void compute_density_and_h(GasParticleSystem& gas, const Config& config,
     const double target_N = config.target_neighbors;
     const double tol = config.neighbor_tolerance;
     const int max_iter = config.max_iterations;
-#ifndef USE_DUAL_METRIC_MFM
-    const double N_cond_crit = config.max_condition_number;
-#endif
 
     const double max_h_cap =
         0.5 * std::min({domain_size.x, domain_size.y, domain_size.z});
@@ -509,7 +465,7 @@ void compute_density_and_h(GasParticleSystem& gas, const Config& config,
                 gas.B_matrix[i], gas.B_face_matrix[i], gas.stencil_quality[i]);
 #else
             gas.cond_num[i] = build_matrix_and_compute_condition(
-                gas, i, gas.h[i], domain_size, N_cond_crit, gas.B_matrix[i]);
+                gas, i, gas.h[i], domain_size, gas.B_matrix[i]);
 #endif
         }
     }

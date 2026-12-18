@@ -10,6 +10,7 @@
 #include "config.h"
 #include "constants.h"
 #include "gas.h"
+#include "integrator.h"
 #include "kernels.h"
 #include "lbvh.h"
 #include "math_utils.h"
@@ -391,10 +392,17 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
     // Parallel state update over unique touched gas particles
     // ========================================================================
     double step_floor_injection = 0.0;
+    double step_k1_grav_delta = 0.0;
+    double step_k1_exp_delta = 0.0;
+    double step_k1_def_delta = 0.0;
+    double step_k1_ent_delta = 0.0;
+    double step_k1_floor_delta = 0.0;
     const int64_t num_touched = static_cast<int64_t>(ws.touched_indices.size());
 
-#pragma omp parallel for schedule(static) \
-    reduction(+ : step_floor_injection) if (num_touched >= 64)
+#pragma omp parallel for schedule(static)                                      \
+    reduction(+ : step_floor_injection, step_k1_grav_delta, step_k1_exp_delta, \
+                  step_k1_def_delta, step_k1_ent_delta,                        \
+                  step_k1_floor_delta) if (num_touched >= 64)
     for (int64_t idx = 0; idx < num_touched; ++idx) {
         const int j = ws.touched_indices[static_cast<size_t>(idx)];
         const size_t ju = static_cast<size_t>(j);
@@ -422,6 +430,14 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
         const double v0y = gas.vel_y[j];
         const double v0z = gas.vel_z[j];
 
+        const bool is_sleeping =
+            config.individual_particle_timesteps && !gas.is_active[j];
+        KickWork old_k1{};
+        if (is_sleeping) {
+            old_k1 =
+                Integrator::compute_kick1_work_from_snap(gas, ju, a, config);
+        }
+
         double rho_new = gas.rho[j];
         if (d.dm > 0.0) {
             rho_new *= (m_new / m_old);
@@ -433,9 +449,6 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
         const double p_eos =
             Thermodynamics::get_eos_pressure_code(rho_new, a, config);
         const double du_sn = d.dE_sn * inv_m_new;
-
-        const bool is_sleeping =
-            config.individual_particle_timesteps && !gas.is_active[j];
 
         if (d.dm > 0.0) {
             const double dp_sq =
@@ -523,29 +536,34 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 gas.snap_total_energy[j] =
                     su_new + 0.5 * (svx_new * svx_new + svy_new * svy_new +
                                     svz_new * svz_new);
-                gas.snap_entropy[j] = gamma_minus_1 * su_new * inv_rho_gm1;
-                gas.snap_pressure[j] =
-                    std::max(gamma_minus_1 * rho_new * su_new, p_eos);
             } else {
                 gas.snap_u[j] += du_sn;
                 gas.snap_total_energy[j] += du_sn;
-                gas.snap_entropy[j] =
-                    gamma_minus_1 * gas.snap_u[j] * inv_rho_gm1;
-                gas.snap_pressure[j] =
-                    std::max(gamma_minus_1 * rho_new * gas.snap_u[j], p_eos);
             }
             gas.needs_wakeup[j] = 1;
+
+            const KickWork new_k1 =
+                Integrator::compute_kick1_work_from_snap(gas, ju, a, config);
+            step_k1_grav_delta += (new_k1.grav_work - old_k1.grav_work);
+            step_k1_exp_delta += (new_k1.exp_work - old_k1.exp_work);
+            step_k1_def_delta += (new_k1.def_energy - old_k1.def_energy);
+            step_k1_ent_delta +=
+                (new_k1.entropy_energy - old_k1.entropy_energy);
+            step_k1_floor_delta +=
+                (new_k1.injected_energy - old_k1.injected_energy);
         }
     }
 
-    if (step_floor_injection > 0.0) {
-        gas.budget.floor_injection += step_floor_injection;
-    }
     if (step_ke_returned > 0.0) {
         stars.budget.sf_ke_transfer -= step_ke_returned;
         gas.budget.sf_ke_transfer += step_ke_returned;
     }
     gas.budget.sn_feedback_energy += step_sn_energy;
+    gas.budget.gravitational_work += step_k1_grav_delta;
+    gas.budget.expansion_work += step_k1_exp_delta;
+    gas.budget.def_switch += step_k1_def_delta;
+    gas.budget.entropy_switch += step_k1_ent_delta;
+    gas.budget.floor_injection += step_floor_injection + step_k1_floor_delta;
 
     return total_heated;
 }

@@ -1,5 +1,7 @@
 #include "gas.h"
 
+#include <cmath>
+
 #include "config.h"
 #include "hydro.h"
 #include "integrator.h"
@@ -59,9 +61,6 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     snap_vel_z.reserve(config.num_gas_particles);
     snap_u.reserve(config.num_gas_particles);
     snap_total_energy.reserve(config.num_gas_particles);
-    snap_pressure.reserve(config.num_gas_particles);
-    snap_entropy.reserve(config.num_gas_particles);
-    snap_kick1_work.reserve(config.num_gas_particles);
 
     id.reserve(config.num_gas_particles);
 }
@@ -127,9 +126,6 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     snap_vel_z.push_back(0.0);
     snap_u.push_back(0.0);
     snap_total_energy.push_back(0.0);
-    snap_pressure.push_back(0.0);
-    snap_entropy.push_back(0.0);
-    snap_kick1_work.push_back({});
 
     id.push_back(next_id++);
 }
@@ -138,6 +134,9 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     if (num_particles == 0) return;
 
     sort_base_arrays(sorted_indices);
+
+    // Note that hydro predictors are not reordered
+    // as they are recomputed every time
 
     // Doubles
     permute_array(hydro_acc_x, scratch_double, sorted_indices);
@@ -151,11 +150,6 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(u, scratch_double, sorted_indices);
     permute_array(metal_frac, scratch_double, sorted_indices);
     permute_array(diff_coeff, scratch_double, sorted_indices);
-
-    permute_array(vel_x_pred, scratch_double, sorted_indices);
-    permute_array(vel_y_pred, scratch_double, sorted_indices);
-    permute_array(vel_z_pred, scratch_double, sorted_indices);
-    permute_array(pressure_pred, scratch_double, sorted_indices);
 
     permute_array(entropy, scratch_double, sorted_indices);
     permute_array(max_rel_ke, scratch_double, sorted_indices);
@@ -175,8 +169,6 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(snap_vel_z, scratch_double, sorted_indices);
     permute_array(snap_u, scratch_double, sorted_indices);
     permute_array(snap_total_energy, scratch_double, sorted_indices);
-    permute_array(snap_pressure, scratch_double, sorted_indices);
-    permute_array(snap_entropy, scratch_double, sorted_indices);
 
     // Eigen types
     permute_array(B_matrix, scratch_mat3, sorted_indices);
@@ -190,9 +182,6 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(changed_timestep, scratch_uint8, sorted_indices);
     permute_array(needs_wakeup, scratch_uint8, sorted_indices);
     permute_array(id, scratch_uint64, sorted_indices);
-
-    // Other
-    permute_array(snap_kick1_work, scratch_kick_work, sorted_indices);
 
 #ifdef USE_DUAL_METRIC_MFM
     permute_array(B_face_matrix, scratch_mat3, sorted_indices);
@@ -242,20 +231,26 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
                 (ti_end[i] >= ti_step[i]) ? (ti_end[i] - ti_step[i]) : 0ULL;
             const uint64_t ti_step_new = new_ti_global_time - ti_start_old;
 
+            const KickWork old_work =
+                Integrator::compute_kick1_work_from_snap(*this, i, a, config);
+
             // Restore state to ti_start_old and roll back old Kick-1 budget
+            // Pressure is overwritten directly in reapply_wakeup_kick1
             vel_x[i] = snap_vel_x[i];
             vel_y[i] = snap_vel_y[i];
             vel_z[i] = snap_vel_z[i];
             u[i] = snap_u[i];
             total_energy[i] = snap_total_energy[i];
-            pressure[i] = snap_pressure[i];
-            entropy[i] = snap_entropy[i];
+            const double gm1 = config.gamma - 1.0;
+            entropy[i] = (rho[i] > 0.0)
+                             ? (gm1 * snap_u[i] / std::pow(rho[i], gm1))
+                             : 0.0;
 
-            budget.gravitational_work -= snap_kick1_work[i].grav_work;
-            budget.expansion_work -= snap_kick1_work[i].exp_work;
-            budget.def_switch -= snap_kick1_work[i].def_energy;
-            budget.entropy_switch -= snap_kick1_work[i].entropy_energy;
-            budget.floor_injection -= snap_kick1_work[i].injected_energy;
+            budget.gravitational_work -= old_work.grav_work;
+            budget.expansion_work -= old_work.exp_work;
+            budget.def_switch -= old_work.def_energy;
+            budget.entropy_switch -= old_work.entropy_energy;
+            budget.floor_injection -= old_work.injected_energy;
 
             // Shorten step to end at new_ti_global_time while preserving
             // ti_start_old and all accumulated hydro_dv / hydro_du / hydro_de
@@ -601,11 +596,7 @@ void GasParticleSystem::remove_particles(
         swap_and_pop(changed_timestep, idx, n);
         swap_and_pop(needs_wakeup, idx, n);
 
-        // Predicted & hydro accumulators
-        swap_and_pop(vel_x_pred, idx, n);
-        swap_and_pop(vel_y_pred, idx, n);
-        swap_and_pop(vel_z_pred, idx, n);
-        swap_and_pop(pressure_pred, idx, n);
+        // Accumulators
         swap_and_pop(hydro_dv_x, idx, n);
         swap_and_pop(hydro_dv_y, idx, n);
         swap_and_pop(hydro_dv_z, idx, n);
@@ -619,9 +610,6 @@ void GasParticleSystem::remove_particles(
         swap_and_pop(snap_vel_z, idx, n);
         swap_and_pop(snap_u, idx, n);
         swap_and_pop(snap_total_energy, idx, n);
-        swap_and_pop(snap_pressure, idx, n);
-        swap_and_pop(snap_entropy, idx, n);
-        swap_and_pop(snap_kick1_work, idx, n);
         swap_and_pop(n_enc_final, idx, n);
         swap_and_pop(id, idx, n);
 
@@ -632,6 +620,11 @@ void GasParticleSystem::remove_particles(
 
         num_particles--;
     }
+
+    vel_x_pred.resize(num_particles);
+    vel_y_pred.resize(num_particles);
+    vel_z_pred.resize(num_particles);
+    pressure_pred.resize(num_particles);
 
     // Rebuild active_indices
     active_indices.clear();

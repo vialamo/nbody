@@ -179,7 +179,7 @@ class ParticleBase {
         permute_array(ti_current, scratch_uint64, order);
         permute_array(ti_end, scratch_uint64, order);
         permute_array(is_active, scratch_uint8, order);
-        permute_array(cic_data, scratch_cic, order);
+        // permute_array(cic_data, scratch_cic, order);
 
         active_indices.clear();
         for (size_t i = 0; i < num_particles; ++i) {

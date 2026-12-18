@@ -9,6 +9,7 @@
 
 struct Config;
 struct Diagnostics;
+struct KickWork;
 struct SimState;
 class GasParticleSystem;
 
@@ -21,6 +22,9 @@ class Integrator {
     void reapply_wakeup_kick1(GasParticleSystem& gas, size_t i,
                               uint64_t ti_start, uint64_t ti_step_new, double a,
                               const Config& config);
+    static KickWork compute_kick1_work_from_snap(GasParticleSystem& gas,
+                                                 size_t i, double a_curr,
+                                                 const Config& config);
 
     Integrator() = default;
     ~Integrator() = default;

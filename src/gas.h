@@ -24,8 +24,8 @@ class GasParticleSystem : public ParticleBase {
         pressure;  // Comoving pressure (P_c = (gamma-1) * rho_c * u) [Code Mass
                    // / (Code Length * Code Time^2)]
     std::vector<double>
-        total_energy;           // Specific total energy [Code Velocity^2]
-    std::vector<double> u;      // Specific internal energy [Code Velocity^2]
+        total_energy;       // Specific total energy [Code Velocity^2]
+    std::vector<double> u;  // Specific internal energy [Code Velocity^2]
 
     std::vector<double>
         metal_frac;  // Dimensionless metallicity mass fraction [0.0 to 1.0]
@@ -79,9 +79,6 @@ class GasParticleSystem : public ParticleBase {
     std::vector<double> snap_vel_z;
     std::vector<double> snap_u;
     std::vector<double> snap_total_energy;
-    std::vector<double> snap_pressure;
-    std::vector<double> snap_entropy;
-    std::vector<KickWork> snap_kick1_work;
 
     double min_h_cap;
 
@@ -134,7 +131,6 @@ class GasParticleSystem : public ParticleBase {
     // Reusable scratch buffers for sort_arrays()
     std::vector<Eigen::Vector3d> scratch_vec3;
     std::vector<SymMatrix3d> scratch_mat3;
-    std::vector<KickWork> scratch_kick_work;
 
     uint64_t next_id = 0;
 };

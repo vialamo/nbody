@@ -2,6 +2,8 @@
 
 #include <omp.h>
 
+#include <cmath>
+
 #include "config.h"
 #include "cooling.h"
 #include "cosmology.h"
@@ -276,6 +278,76 @@ void enforce_boundary_conditions(SimState& state, const Config& config) {
 }
 }  // namespace
 
+KickWork Integrator::compute_kick1_work_from_snap(GasParticleSystem& gas,
+                                                  size_t i, double a_curr,
+                                                  const Config& config) {
+    const uint64_t ti_step_old = gas.ti_step[i];
+    if (ti_step_old == 0) return {};
+
+    const uint64_t ti_start =
+        (gas.ti_end[i] >= ti_step_old) ? (gas.ti_end[i] - ti_step_old) : 0ULL;
+
+    // Preserve live fields so this helper is non-destructive
+    const double cur_vx = gas.vel_x[i];
+    const double cur_vy = gas.vel_y[i];
+    const double cur_vz = gas.vel_z[i];
+    const double cur_u = gas.u[i];
+    const double cur_te = gas.total_energy[i];
+    const double cur_ent = gas.entropy[i];
+    const double cur_p = gas.pressure[i];
+
+    gas.vel_x[i] = gas.snap_vel_x[i];
+    gas.vel_y[i] = gas.snap_vel_y[i];
+    gas.vel_z[i] = gas.snap_vel_z[i];
+    gas.u[i] = gas.snap_u[i];
+    gas.total_energy[i] = gas.snap_total_energy[i];
+    const double gm1 = config.gamma - 1.0;
+    gas.entropy[i] = (gas.rho[i] > 0.0)
+                         ? (gm1 * gas.snap_u[i] / std::pow(gas.rho[i], gm1))
+                         : 0.0;
+
+    const double tb = config.timebase_to_float;
+    const double t0 = static_cast<double>(ti_start) * tb;
+    const double half_dt = 0.5 * static_cast<double>(ti_step_old) * tb;
+    const double t1 = t0 + half_dt;
+
+    // Reconstruct scale factor at ti_start (v_code = dx/dt scales as a^-2)
+    double a_start = a_curr;
+    if (config.expanding_universe && gas.ti_global_time > ti_start) {
+        const double t_curr = static_cast<double>(gas.ti_global_time) * tb;
+        double drag_to_curr = 1.0;
+        double dummy_exp = 0.0;
+        Cosmology::compute_step_factors(t0, t_curr, config, drag_to_curr,
+                                        dummy_exp);
+        if (drag_to_curr > 0.0) {
+            a_start = a_curr * std::sqrt(drag_to_curr);
+        }
+    }
+
+    double drag_factor = 1.0;
+    double expansion_factor = 0.0;
+    Cosmology::compute_step_factors(t0, t1, config, drag_factor,
+                                    expansion_factor);
+
+    KickWork work{};
+    auto kin = apply_velocity_kicks(gas, i, half_dt, drag_factor, true);
+    work.grav_work = kin.grav_work;
+
+    Thermodynamics::kick_particle_thermodynamics(
+        gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
+        expansion_factor, a_start, config, true, work);
+
+    gas.vel_x[i] = cur_vx;
+    gas.vel_y[i] = cur_vy;
+    gas.vel_z[i] = cur_vz;
+    gas.u[i] = cur_u;
+    gas.total_energy[i] = cur_te;
+    gas.entropy[i] = cur_ent;
+    gas.pressure[i] = cur_p;
+
+    return work;
+}
+
 void Integrator::reapply_wakeup_kick1(GasParticleSystem& gas, size_t i,
                                       uint64_t ti_start, uint64_t ti_step_new,
                                       double a, const Config& config) {
@@ -297,7 +369,6 @@ void Integrator::reapply_wakeup_kick1(GasParticleSystem& gas, size_t i,
         gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
         expansion_factor, a, config, true, work);
 
-    gas.snap_kick1_work[i] = work;
     gas.budget.gravitational_work += work.grav_work;
     gas.budget.expansion_work += work.exp_work;
     gas.budget.def_switch += work.def_energy;
@@ -341,8 +412,6 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
                 gas.snap_vel_z[i] = gas.vel_z[i];
                 gas.snap_u[i] = gas.u[i];
                 gas.snap_total_energy[i] = gas.total_energy[i];
-                gas.snap_pressure[i] = gas.pressure[i];
-                gas.snap_entropy[i] = gas.entropy[i];
             }
 
             if (gas.ti_step[i] != cached_step || ti_start != cached_start) {
@@ -365,10 +434,6 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
             Thermodynamics::kick_particle_thermodynamics(
                 gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
                 expansion_factor, a, config, is_kick1, work);
-
-            if (is_kick1) {
-                gas.snap_kick1_work[i] = work;
-            }
 
             // Passive scalar (metal) diffusion update
             if (!is_kick1) {

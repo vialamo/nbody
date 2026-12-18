@@ -42,7 +42,7 @@ void initialize_primitive_variables(GasParticleSystem& gas,
         gas.pressure[i] = gamma_minus_1 * gas.rho[i] * u_temp;
     }
 
-    gas.budget.photoheated += step_floor_heating;
+    gas.budget.floor_injection += step_floor_heating;
 }
 
 double get_eos_pressure_code(double rho_code, double a, const Config& config) {
