@@ -357,12 +357,12 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
 
             KickWork work;
 
-            // Kinematics (In-place velocity updates & mechanical work)
+            // Kinematics (velocity updates & mechanical work)
             auto kin =
                 apply_velocity_kicks(gas, i, half_dt, drag_factor, is_kick1);
             work.grav_work = kin.grav_work;
 
-            // Thermodynamic Update (In-place integration & arbitration)
+            // Thermodynamic Update (integration & arbitration)
             Thermodynamics::kick_particle_thermodynamics(
                 gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
                 expansion_factor, a, config, is_kick1, work);
@@ -412,7 +412,7 @@ void Integrator::compute_forces(SimState& state, const Config& config,
         (!config.use_pm && state.dm.get_num_active() == state.dm.num_particles);
 
     // Build gas LBVH every step.
-    // periodically Morton-sort DM & stars for cache locality
+    // Periodically sort DM and stars for cache locality
     {
         ScopedTimer timer(diag, TimerRegion::Tree);
         if (force_pm ||
@@ -426,18 +426,14 @@ void Integrator::compute_forces(SimState& state, const Config& config,
     // PM
     {
         ScopedTimer timer(diag, TimerRegion::PM);
-        if (config.use_pm) {
-            if (do_pm_step) {
-                state.pm.bin_and_assign_mass(state, config);
-                state.pm.compute_acceleration(state, config);
-                state.pm.interpolate_forces(state, config);
-            }
-            state.gravity.seed_accels_from_pm(state);
-        } else {
-            state.gravity.reset_accels(state, config);
+        if (config.use_pm && do_pm_step) {
+            state.pm.bin_and_assign_mass(state, config);
+            state.pm.compute_acceleration(state, config);
+            state.pm.interpolate_forces(state, config);
         }
     }
 
+    // Density
     {
         ScopedTimer timer(diag, TimerRegion::Density);
         if (config.use_adaptive_softening_dm) {
@@ -477,11 +473,24 @@ void Integrator::compute_forces(SimState& state, const Config& config,
         HydroSolver::step(state.gas, config, state.scale_factor, ti_dt);
     }
 
+#ifdef GPU_CPU_PARALLEL_EXECUTION
     if (config.use_pp) {
         ScopedTimer timer(diag, TimerRegion::PP);
-#ifdef GPU_CPU_PARALLEL_EXECUTION
         pp_worker.wait();
-#else
+    }
+#endif
+
+    // Seed/reset active acc_* and accumulate new PP forces
+    if (config.use_pm) {
+        ScopedTimer timer(diag, TimerRegion::PM);
+        state.gravity.seed_accels_from_pm(state);
+    } else {
+        state.gravity.reset_accels(state, config);
+    }
+
+    if (config.use_pp) {
+        ScopedTimer timer(diag, TimerRegion::PP);
+#ifndef GPU_CPU_PARALLEL_EXECUTION
         state.gravity.add_pp_accel(state.dm, state.gas, state.stars,
                                    state.scale_factor, config, diag);
 #endif
@@ -539,15 +548,14 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
         state.cooling.apply_cooling(state.gas, config, state.scale_factor);
     }
 
-    if (config.enable_sn_feedback || config.enable_stellar_mass_return) {
-        ScopedTimer timer(diag, TimerRegion::Stars);
-        state.stellar_feedback.apply_feedback(state.stars, state.gas, config,
-                                              state.total_time,
-                                              state.scale_factor);
-    }
-
     if (config.enable_star_formation) {
         ScopedTimer timer(diag, TimerRegion::Stars);
+        if (config.enable_sn_feedback || config.enable_stellar_mass_return) {
+            state.stellar_feedback.apply_feedback(state.stars, state.gas,
+                                                  config, state.total_time,
+                                                  state.scale_factor);
+        }
+
         state.star_formation.apply_star_formation(
             state.gas, state.stars, config, state.total_time,
             state.scale_factor, state.hubble_param,

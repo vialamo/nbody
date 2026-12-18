@@ -237,6 +237,9 @@ TEST_CASE("MFM Hydro Solver conserves momentum and energy", "[hydro][mfm_forces]
     // Mock the density solver dependencies
     for (size_t i = 0; i < 2; ++i) {
         gas.B_matrix[i] = Eigen::Matrix3d::Identity();
+#ifdef USE_DUAL_METRIC_MFM
+        gas.B_face_matrix[i] = Eigen::Matrix3d::Identity();
+#endif
         gas.cond_num[i] = 1.0;
         gas.vel_x_pred[i] = gas.vel_x[i];
         gas.pressure_pred[i] = gas.pressure[i];

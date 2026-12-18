@@ -86,31 +86,30 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
     const double u_floor =
         get_internal_energy_from_temp(config.temp_floor_k, a, config);
 
-    const uint64_t eff_ti_dt = (ti_dt > 0 || gas.ti_global_time == 0 ||
-                                config.individual_particle_timesteps)
-                                   ? ti_dt
-                                   : gas.ti_step[0];
     const double half_dt_sub =
-        0.5 * static_cast<double>(eff_ti_dt) * config.timebase_to_float;
+        0.5 * static_cast<double>(ti_dt) * config.timebase_to_float;
 
 #pragma omp parallel for schedule(static)
     for (size_t i = 0; i < gas.num_particles; ++i) {
-        uint64_t ti_start = (gas.ti_end[i] >= gas.ti_step[i])
-                                ? (gas.ti_end[i] - gas.ti_step[i])
-                                : 0ULL;
-        uint64_t ti_elapsed = (gas.ti_global_time > ti_start)
-                                  ? (gas.ti_global_time - ti_start)
-                                  : 0ULL;
-        double dt_elapsed =
+        const uint64_t ti_start = (gas.ti_end[i] >= gas.ti_step[i])
+                                      ? (gas.ti_end[i] - gas.ti_step[i])
+                                      : 0ULL;
+        const uint64_t ti_elapsed = (gas.ti_global_time > ti_start)
+                                        ? (gas.ti_global_time - ti_start)
+                                        : 0ULL;
+        const double dt_elapsed =
             static_cast<double>(ti_elapsed) * config.timebase_to_float;
-        double half_dt_step = 0.5 * static_cast<double>(gas.ti_step[i]) *
-                              config.timebase_to_float;
+        const double half_dt_step = 0.5 * static_cast<double>(gas.ti_step[i]) *
+                                    config.timebase_to_float;
 
-        // Target time relative to ti_start[i]: midpoint of current macro
-        // sub-step
-        double dt_target = std::max(0.0, dt_elapsed - half_dt_sub);
-        double dt_pred_hydro = dt_target;
-        double dt_pred_grav = dt_target - half_dt_step;
+        // Gravity: project all particles from Kick-1 midpoint to ti_global_time
+        const double dt_pred_grav = dt_elapsed - half_dt_step;
+
+        // Hydro: particle midpoint when active; current sub-step midpoint when
+        // sleeping
+        const double dt_pred_hydro =
+            gas.is_active[i] ? (0.5 * dt_elapsed)
+                             : std::max(0.0, dt_elapsed - half_dt_sub);
 
         gas.vel_x_pred[i] = gas.vel_x[i] + gas.acc_x[i] * dt_pred_grav +
                             gas.hydro_acc_x[i] * dt_pred_hydro;
@@ -133,7 +132,6 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
         gas.pressure_pred[i] = std::max(gas.pressure_pred[i], p_eos);
     }
 }
-
 double get_u_floor(double a, const Config& config) {
     double u_floor =
         get_internal_energy_from_temp(config.temp_floor_k, a, config);

@@ -2,11 +2,11 @@
 
 ## 1. Motivation: Pathological Particle Configurations in MFM
 
-In the standard Meshless Finite Mass (MFM) formulation (Gaburov & Nitadori 2011; Hopkins 2015), both linear spatial gradient reconstruction and the effective pairwise Riemann face-area vectors rely on the inverse of a single matrix,
+In the Meshless Finite Mass (MFM) formulation (Gaburov & Nitadori 2011; Hopkins 2015), both linear spatial gradient reconstruction and the effective pairwise Riemann face-area vectors rely on the inverse of a single matrix,
 
 $$\mathbf{E}_i = \sum_{j \neq i} V_j W(r_{ij}, h_i)\, \Delta\mathbf{x}_{ij} \otimes \Delta\mathbf{x}_{ij},$$
 
-where $\Delta\mathbf{x}_{ij} = \mathbf{x}_j - \mathbf{x}_i$, $r_{ij} = \|\Delta\mathbf{x}_{ij}\|$, $V_j = m_j / \rho_j$ is the effective volume of a particle $j$, $h_i$ is the compact-support kernel radius, and $W(r, h)$ is the smoothing kernel. Standard MFM defines a single matrix $\mathbf{B}_i = \mathbf{E}_i^{-1}$ to compute least-squares spatial gradients of the primitive fluid variables,
+where $\Delta\mathbf{x}_{ij} = \mathbf{x}_j - \mathbf{x}_i$, $r_{ij} = \|\Delta\mathbf{x}_{ij}\|$, $V_j = m_j / \rho_j$ is the effective volume of a particle $j$, $h_i$ is the compact-support kernel radius, and $W(r, h)$ is the smoothing kernel. MFM defines a single matrix $\mathbf{B}_i = \mathbf{E}_i^{-1}$ to compute least-squares spatial gradients of the primitive fluid variables,
 
 $$\nabla \phi_i = \mathbf{B}_i \sum_{j \neq i} V_j W(r_{ij}, h_i) (\phi_j - \phi_i)\,\Delta\mathbf{x}_{ij},$$
 
@@ -14,9 +14,9 @@ and antisymmetric effective face-area vectors between interacting particles $i$ 
 
 $$\mathbf{A}_{ij} = V_i V_j \Bigl[ W(r_{ij}, h_i)\,\mathbf{B}_i \Delta\mathbf{x}_{ij} + W(r_{ij}, h_j)\,\mathbf{B}_j \Delta\mathbf{x}_{ij} \Bigr].$$
 
-In practice, standard MFM breaks down under *directional degeneracy* in thin collapsing sheets, filaments, and void boundaries, where neighbors lie nearly in a 2D plane or 1D line so one or more eigenvalues of $\mathbf{E}_i$ vanish, making $\mathbf{E}_i$ nearly singular.
+In practice, the matrix inversion breaks down under *directional degeneracy* in thin collapsing sheets, filaments, and void boundaries, where neighbors lie nearly in a 2D plane or 1D line so one or more eigenvalues of $\mathbf{E}_i$ vanish, making $\mathbf{E}_i$ nearly singular.
 
-A natural remedy would be to regularize $\mathbf{E}_i$ directly so that a single modified inverse $\mathbf{B}_i$ remains finite when eigenvalues become small. However, simple global damping (such as $(\mathbf{E}_i + \eta\mathbf{I})^{-1}$) introduces an accuracy loss across well-sampled directions, while regularizing only the degenerate axes reveals competing requirements between the two operators that share $\mathbf{B}_i$:
+A natural remedy would be to regularize $\mathbf{E}_i$ directly so that the inverse $\mathbf{B}_i$ remains finite when eigenvalues become small. However, simple global damping (such as $(\mathbf{E}_i + \eta\mathbf{I})^{-1}$) introduces an accuracy loss across well-sampled directions, while regularizing only the degenerate axes reveals competing requirements between the two operators that share $\mathbf{B}_i$:
 
 1.  **Gradient stability** requires the operator to decay smoothly to *zero* along unsampled directions so missing spatial information is not amplified into unbounded face extrapolations.
 
@@ -78,9 +78,7 @@ We replace $\mathbf{B}_i$ in the standard MFM gradient and face-area equations w
 
    $$\mathbf{B}_i^{\text{face}} = \mathbf{Q}_i \operatorname{diag}\!\left(\mu^{\text{face}}_{i,1}, \mu^{\text{face}}_{i,2}, \mu^{\text{face}}_{i,3}\right) \mathbf{Q}_i^T, \qquad \mu^{\text{face}}_{i,d} = \frac{1}{E_{\text{ref},i}}\Bigl[ b_{\text{inv}}\!\left(s^{\text{face}}_{i,d}; \varepsilon\right) + \left(1 - w^{\text{face}}_{i,d}\right) \Bigr].$$
 
-   (For an isolated particle with no neighbors within $h_i$, $\mathbf{E}_i = \mathbf{0}$, giving $\mathbf{B}_i^{\text{grad}} = \mathbf{0}$ and $\mathbf{B}_i^{\text{face}} = E_{\text{ref},i}^{-1}\mathbf{I}$.)
-
-3. **Smooth Slope-Limiter Coupling:** Standard MFM tightens its slope-limiter parameter $\beta_i \in [\beta_{\min}, \beta_{\max}]$ using discrete condition-number thresholds (Hopkins 2015). Instead, we define a continuous sampling quality
+3. **Smooth Slope-Limiter Coupling:** Some MFM implementations tighten its slope-limiter parameter $\beta_i \in [\beta_{\min}, \beta_{\max}]$ using discrete condition-number thresholds (Hopkins 2015). Instead, we define a continuous sampling quality
 
    $$q_i = w(\omega_{0,i}; \omega_{\min}) \prod_{d=1}^{3} \min\!\left[w\!\left(s^{\text{grad}}_{i,d}; \varepsilon\right),\, w^{\text{face}}_{i,d}\right] \in [0, 1],$$
 
@@ -96,11 +94,11 @@ Angular momentum conservation is likewise unchanged from standard MFM. Because $
 
 ### 3.2. Unconditional Face-Normal Positivity
 
-Because $b_{\text{inv}}(s; \varepsilon) \ge 0$ and $1 - w(s; \varepsilon) \ge 0$ never vanish together for $s \ge 0$, every eigenvalue $\mu^{\text{face}}_{i,d}$ is strictly positive and $\mathbf{B}_i^{\text{face}}$ is symmetric positive definite. Consequently, $\Delta\mathbf{x}_{ij}^T \mathbf{B}_i^{\text{face}} \Delta\mathbf{x}_{ij} > 0$ for any nonzero separation $\Delta\mathbf{x}_{ij}$, guaranteeing $\mathbf{A}_{ij} \cdot \Delta\mathbf{x}_{ij} > 0$ for every interacting pair and avoiding face-normal inversions.
+Because $b_{\text{inv}}(s; \varepsilon) \ge 0$ and $1 - w(s; \varepsilon) \ge 0$ never vanish together for $s \ge 0$, every eigenvalue $\mu^{\text{face}}_{i,d}$ is strictly positive and $\mathbf{B}_i^{\text{face}}$ is symmetric positive definite. Consequently, $\Delta\mathbf{x}_{ij}^T \mathbf{B}_i^{\text{face}} \Delta\mathbf{x}_{ij} > 0$ for any nonzero separation $\Delta\mathbf{x}_{ij}$, guaranteeing $\mathbf{A}_{ij} \cdot \Delta\mathbf{x}_{ij} > 0$ for every interacting pair.
 
 ### 3.3. Asymptotic Second-Order Consistency and Directional Reduction
 
-* **Well-sampled 3D flows:** Whenever $s^{\text{grad}}_{i,d} \ge \varepsilon$ and $s^{\text{face}}_{i,d} \ge \varepsilon$ (which for $\varepsilon \approx 0.08$ encompasses most typicall particle configurations), $w = 1$ identically on every axis, recovering $\mathbf{B}_i^{\text{grad}} = \mathbf{B}_i^{\text{face}} = \mathbf{E}_i^{-1}$ with second-order accuracy and zero regularization bias.
+* **Well-sampled 3D flows:** Whenever $s^{\text{grad}}_{i,d} \ge \varepsilon$ and $s^{\text{face}}_{i,d} \ge \varepsilon$ (which for $\varepsilon \approx 0.08$ encompasses most typical particle configurations), $w = 1$ on every axis, recovering the usual $\mathbf{B}_i^{\text{grad}} = \mathbf{B}_i^{\text{face}} = \mathbf{E}_i^{-1}$ with second-order accuracy and zero regularization bias.
 
 * **Directional accuracy on 2D sheets and 1D filaments:** When particles collapse onto a 2D plane or 1D line (e.g., $\lambda_{i,1} \to 0$ while $\lambda_{i,2}, \lambda_{i,3} \sim E_{\text{ref},i}$), the operators satisfy $\mathbf{B}_i^{\text{grad}}\mathbf{E}_i = \operatorname{diag}(0, 1, 1)$ and $\mathbf{B}_i^{\text{face}}\mathbf{E}_i = \operatorname{diag}(0, 1, 1)$ in the $\mathbf{Q}_i$ basis. The scheme retains exact second-order linear reconstruction and MFM fluxes along the well-sampled directions, while along the unsampled normal axis gradients decay smoothly to piecewise-constant states and face areas provide first-order pressure support at the kernel scale.
 
