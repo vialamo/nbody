@@ -177,21 +177,20 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
 
             if (config.enable_metal_diffusion && !ill_conditioned &&
                 gas.rho[i] > config.density_floor) {
-                const double div_v =
-                    grads.grad_vx.x() + grads.grad_vy.y() + grads.grad_vz.z();
-                const double s_xx = grads.grad_vx.x() - div_v / 3.0;
-                const double s_yy = grads.grad_vy.y() - div_v / 3.0;
-                const double s_zz = grads.grad_vz.z() - div_v / 3.0;
-                const double s_xy =
-                    0.5 * (grads.grad_vx.y() + grads.grad_vy.x());
-                const double s_xz =
-                    0.5 * (grads.grad_vx.z() + grads.grad_vz.x());
-                const double s_yz =
-                    0.5 * (grads.grad_vy.z() + grads.grad_vz.y());
+                const double third_div_v =
+                    (grads.grad_vx.x() + grads.grad_vy.y() +
+                     grads.grad_vz.z()) /
+                    3.0;
+                const SymMatrix3d shear{
+                    grads.grad_vx.x() - third_div_v,
+                    grads.grad_vy.y() - third_div_v,
+                    grads.grad_vz.z() - third_div_v,
+                    0.5 * (grads.grad_vx.y() + grads.grad_vy.x()),
+                    0.5 * (grads.grad_vx.z() + grads.grad_vz.x()),
+                    0.5 * (grads.grad_vy.z() + grads.grad_vz.y())};
 
-                const double s_norm = std::sqrt(
-                    2.0 * (s_xx * s_xx + s_yy * s_yy + s_zz * s_zz +
-                           2.0 * (s_xy * s_xy + s_xz * s_xz + s_yz * s_yz)));
+                const double s_norm =
+                    std::sqrt(2.0 * shear.frobenius_norm_sq());
                 const double h_tilde_sq =
                     std::pow(gas.mass[i] / gas.rho[i], 2.0 / 3.0);
 
@@ -209,7 +208,7 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
     gas.diag.ill_conditioned += step_ill_conditioned;
 }
 
-// Solve the Riemann problem between neighbors and update hydro_acc and du_dt
+// Solve the Riemann problem between neighbors and update hydro_acc
 void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
     if (gas.num_particles == 0) return;
     const Vec3& domain_size = config.domain_size;
@@ -226,8 +225,6 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
         gas.hydro_acc_x[i] = 0.0;
         gas.hydro_acc_y[i] = 0.0;
         gas.hydro_acc_z[i] = 0.0;
-        gas.du_dt[i] = 0.0;
-        gas.de_dt[i] = 0.0;
         gas.v_sig_max[i] = 0.0;
     }
 
@@ -397,7 +394,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     double du_dt_j = work_j / p_j.mass;
                     double de_dt_j = Rate_energy / p_j.mass;
 
-                    // Determine the interaction timestep (minimum of both)
+                    // Determine the interaction timestep
                     const uint64_t ti_start_i =
                         (gas.ti_end[i] >= gas.ti_step[i])
                             ? (gas.ti_end[i] - gas.ti_step[i])
@@ -475,10 +472,6 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     gas.hydro_acc_y[i] -= Force_mom.y() / p_i.mass;
 #pragma omp atomic
                     gas.hydro_acc_z[i] -= Force_mom.z() / p_i.mass;
-#pragma omp atomic
-                    gas.du_dt[i] += du_dt_i;
-#pragma omp atomic
-                    gas.de_dt[i] += de_dt_i;
 
                     // Apply the reverse flux to j if j is also active
                     if (gas.is_active[j]) {
@@ -488,10 +481,6 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                         gas.hydro_acc_y[j] += Force_mom.y() / p_j.mass;
 #pragma omp atomic
                         gas.hydro_acc_z[j] += Force_mom.z() / p_j.mass;
-#pragma omp atomic
-                        gas.du_dt[j] += du_dt_j;
-#pragma omp atomic
-                        gas.de_dt[j] += de_dt_j;
                     }
                 }
             });
@@ -501,8 +490,8 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
 }
 
 void step(GasParticleSystem& gas, const Config& config, double a,
-          uint64_t di_dt) {
-    Thermodynamics::predict_primitive_variables(gas, config, a, di_dt);
+          uint64_t ti_dt) {
+    Thermodynamics::predict_primitive_variables(gas, config, a, ti_dt);
     compute_gradients(gas, config);
     compute_forces(gas, config, a);
 }

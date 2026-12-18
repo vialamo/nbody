@@ -3,6 +3,7 @@
 
 struct Vec3;
 struct Config;
+struct SymMatrix3d;
 
 namespace Reconstruction {
 
@@ -54,7 +55,7 @@ struct ReconstructedFace {
         n;  // Unit normal vector pointing from i to j [Dimensionless]
     Eigen::Vector3d area_vec;  // The un-normalized Face Area vector
     double r;       // Comoving distance between particles [Code Length]
-    bool is_valid;  // False if particles overlap
+    bool is_valid;  // False if face area is degenerate
     bool used_sph_fallback;  // Diagnostic flag
 };
 
@@ -72,13 +73,13 @@ ParticleGradients compute_single_particle_gradients(
     const NeighborInfo* neighbors,        // Flat array of neighbor indices
     size_t num_neighbors,                 // Number of neighbors
     const FluidStateArrays& system_data,  // Pointers to global SoA
-    const Eigen::Matrix3d& B, bool ill_conditioned, const Config& config);
+    const SymMatrix3d& B, bool ill_conditioned, const Config& config);
 
 // Extrapolates particle states to the face using spatial gradients
 ReconstructedFace compute_face_reconstruction(
     const ParticleState& p_i, const ParticleGradients& grad_i,
     const ParticleState& p_j, const ParticleGradients& grad_j,
-    const Eigen::Matrix3d& B_matrix_i, const Eigen::Matrix3d& B_matrix_j,
+    const SymMatrix3d& B_matrix_i, const SymMatrix3d& B_matrix_j,
     const Eigen::Vector3d& dx_vec, double r2, const Config& config,
     double pressure_floor);
 

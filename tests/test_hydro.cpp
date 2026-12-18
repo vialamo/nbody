@@ -58,7 +58,7 @@ TEST_CASE("MFM Face Reconstruction and Limiting", "[hydro][mfm_reconstruction]")
 
     Reconstruction::ParticleGradients grad_j = grad_i;  // Copy zeros
 
-    Eigen::Matrix3d B_identity = Eigen::Matrix3d::Identity();
+    SymMatrix3d B_identity = SymMatrix3d::Identity();
 
     SECTION("First-order fallback (Zero Gradients)") {
         // With zero gradients, the extrapolated face states should simply equal
@@ -157,40 +157,39 @@ TEST_CASE("MFM Gradient Estimator recovers linear fields", "[hydro][mfm_gradient
 
     // Compute the B_matrix for each particle to mock the DensitySolver
     for (size_t i = 0; i < gas.num_particles; ++i) {
-        Eigen::Matrix3d E = Eigen::Matrix3d::Zero();
+        SymMatrix3d E = SymMatrix3d::Zero();
         for (size_t j = 0; j < gas.num_particles; ++j) {
             if (i == j) continue;
-            
+
             double dx = gas.pos_x[j] - gas.pos_x[i];
             double dy = gas.pos_y[j] - gas.pos_y[i];
             double dz = gas.pos_z[j] - gas.pos_z[i];
-            
+
             // Periodic wrap
             if (dx > 5.0) dx -= 10.0; else if (dx < -5.0) dx += 10.0;
             if (dy > 5.0) dy -= 10.0; else if (dy < -5.0) dy += 10.0;
             if (dz > 5.0) dz -= 10.0; else if (dz < -5.0) dz += 10.0;
-            
-            double r = std::sqrt(dx*dx + dy*dy + dz*dz);
-            
+
+            double r = std::sqrt(dx * dx + dy * dy + dz * dz);
+
             if (r < gas.h[i] && r > 1e-12) {
-                double W;
+                double W = 0.0;
                 Kernels::cubic_spline_value(r, gas.h[i], W);
+#ifdef USE_GEOMETRIC_MATRIX
+                double weight = W;
+#else
                 double V_j = gas.mass[j] / gas.rho[j];
                 double weight = W * V_j;
-                
-                E(0,0) += dx * dx * weight;
-                E(0,1) += dx * dy * weight;
-                E(0,2) += dx * dz * weight;
-                E(1,1) += dy * dy * weight;
-                E(1,2) += dy * dz * weight;
-                E(2,2) += dz * dz * weight;
+#endif
+                E.add_outer_product(dx, dy, dz, weight);
             }
         }
-        E(1,0) = E(0,1);
-        E(2,0) = E(0,2);
-        E(2,1) = E(1,2);
-        
-        gas.B_matrix[i] = E.inverse();
+
+        gas.B_matrix[i] = SymMatrix3d::from_eigen(E.to_eigen().inverse());
+#ifdef USE_DUAL_METRIC_MFM
+        gas.B_face_matrix[i] = gas.B_matrix[i];
+        gas.stencil_quality[i] = 1.0;
+#endif
     }
     
     // Compute gradients globally
@@ -234,34 +233,41 @@ TEST_CASE("MFM Hydro Solver conserves momentum and energy", "[hydro][mfm_forces]
     gas.rho[0] = 1.0; gas.pressure[0] = 2.0;
     gas.rho[1] = 0.5; gas.pressure[1] = 1.0;
     
-    // Mock the density solver dependencies
+   // Mock the density solver and a non-zero step window so dt_int > 0
+    gas.ti_global_time = TimeConstants::TIMEBASE;
     for (size_t i = 0; i < 2; ++i) {
-        gas.B_matrix[i] = Eigen::Matrix3d::Identity();
+        gas.ti_step[i] = TimeConstants::TIMEBASE;
+        gas.ti_end[i] = TimeConstants::TIMEBASE;
+        gas.B_matrix[i] = SymMatrix3d::Identity();
 #ifdef USE_DUAL_METRIC_MFM
-        gas.B_face_matrix[i] = Eigen::Matrix3d::Identity();
+        gas.B_face_matrix[i] = SymMatrix3d::Identity();
 #endif
         gas.cond_num[i] = 1.0;
         gas.vel_x_pred[i] = gas.vel_x[i];
         gas.pressure_pred[i] = gas.pressure[i];
     }
-    
+
     // We must run gradients first to prepare the arrays
     HydroSolver::compute_gradients(gas, config);
-    
+
     // Run the Riemann solver and flux exchange
     double a = 1.0;
     HydroSolver::compute_forces(gas, config, a);
-    
-    // Momentum Conservation: m0 * a0 = -m1 * a1
+
+    // Momentum Conservation (rates and impulses)
     double force_x_0 = gas.mass[0] * gas.hydro_acc_x[0];
     double force_x_1 = gas.mass[1] * gas.hydro_acc_x[1];
     REQUIRE(force_x_0 == Catch::Approx(-force_x_1).margin(1e-14));
-    
-    // Ensure forces are actually being applied (particles are crashing into each other)
     REQUIRE(std::abs(force_x_0) > 0.0);
-    
-    // Energy Conservation: Rate of change of total energy must balance
-    double power_0 = gas.mass[0] * gas.de_dt[0];
-    double power_1 = gas.mass[1] * gas.de_dt[1];
-    REQUIRE(power_0 == Catch::Approx(-power_1).margin(1e-14));
+
+    double dp_x_0 = gas.mass[0] * gas.hydro_dv_x[0];
+    double dp_x_1 = gas.mass[1] * gas.hydro_dv_x[1];
+    REQUIRE(dp_x_0 == Catch::Approx(-dp_x_1).margin(1e-14));
+    REQUIRE(std::abs(dp_x_0) > 0.0);
+
+    // Energy Conservation: Total energy impulses exchanged across the face must balance
+    double dE_0 = gas.mass[0] * gas.hydro_de[0];
+    double dE_1 = gas.mass[1] * gas.hydro_de[1];
+    REQUIRE(dE_0 == Catch::Approx(-dE_1).margin(1e-14));
+    REQUIRE(std::abs(dE_0) > 0.0);
 }

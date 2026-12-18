@@ -89,25 +89,39 @@ inline double compute_velocity_alpha(double vi, double vj, double dv_raw,
 
 Eigen::Vector3d compute_face_area_vector(
     const ParticleState& p_i, bool ill_conditioned_i, const ParticleState& p_j,
-    bool ill_conditioned_j, const Eigen::Matrix3d& B_matrix_i,
-    const Eigen::Matrix3d& B_matrix_j, double r, const Eigen::Vector3d& dx_vec,
+    bool ill_conditioned_j, const SymMatrix3d& B_matrix_i,
+    const SymMatrix3d& B_matrix_j, double r, const Eigen::Vector3d& dx_vec,
     bool& used_sph_fallback) {
     used_sph_fallback = false;
 
-    double V_i = p_i.mass / p_i.rho;
-    double V_j = p_j.mass / p_j.rho;
+    const double V_i = p_i.mass / p_i.rho;
+    const double V_j = p_j.mass / p_j.rho;
 
-    double W_i, W_j;
+    double W_i = 0.0, W_j = 0.0;
     Kernels::cubic_spline_value(r, p_i.h, W_i);
     Kernels::cubic_spline_value(r, p_j.h, W_j);
 
 #ifdef USE_GEOMETRIC_MATRIX
-    Eigen::Vector3d Area_vec = (V_j * W_i * (B_matrix_i * dx_vec)) +
-                               (V_i * W_j * (B_matrix_j * dx_vec));
+    const double c_i = V_j * W_i;
+    const double c_j = V_i * W_j;
 #else
-    Eigen::Vector3d Area_vec = (V_i * V_j * W_i * (B_matrix_i * dx_vec)) +
-                               (V_i * V_j * W_j * (B_matrix_j * dx_vec));
+    const double V_ij = V_i * V_j;
+    const double c_i = V_ij * W_i;
+    const double c_j = V_ij * W_j;
 #endif
+
+    Eigen::Vector3d Area_vec;
+    if (W_i > 0.0 && W_j > 0.0) {
+        Area_vec =
+            SymMatrix3d::linear_combination(c_i, B_matrix_i, c_j, B_matrix_j) *
+            dx_vec;
+    } else if (W_i > 0.0) {
+        Area_vec = c_i * (B_matrix_i * dx_vec);
+    } else if (W_j > 0.0) {
+        Area_vec = c_j * (B_matrix_j * dx_vec);
+    } else {
+        Area_vec = Eigen::Vector3d::Zero();
+    }
 
 #ifdef USE_DUAL_METRIC_MFM
     (void)ill_conditioned_i;
@@ -136,8 +150,8 @@ Eigen::Vector3d compute_face_area_vector(
 
 ParticleGradients compute_single_particle_gradients(
     size_t i, const NeighborInfo* neighbors, size_t num_neighbors,
-    const FluidStateArrays& data, const Eigen::Matrix3d& B,
-    bool ill_conditioned, const Config& config) {
+    const FluidStateArrays& data, const SymMatrix3d& B, bool ill_conditioned,
+    const Config& config) {
     ParticleGradients out;
     out.grad_rho = Eigen::Vector3d::Zero();
     out.grad_p = Eigen::Vector3d::Zero();
@@ -310,7 +324,7 @@ ParticleGradients compute_single_particle_gradients(
 ReconstructedFace compute_face_reconstruction(
     const ParticleState& p_i, const ParticleGradients& grad_i,
     const ParticleState& p_j, const ParticleGradients& grad_j,
-    const Eigen::Matrix3d& B_matrix_i, const Eigen::Matrix3d& B_matrix_j,
+    const SymMatrix3d& B_matrix_i, const SymMatrix3d& B_matrix_j,
     const Eigen::Vector3d& dx_vec, double r2, const Config& config,
     double pressure_floor) {
     const double density_floor = config.density_floor;

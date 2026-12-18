@@ -265,7 +265,6 @@ void enforce_boundary_conditions(SimState& state, const Config& config) {
                 gas.hydro_acc_x[i] = 0.0;
                 gas.hydro_acc_y[i] = 0.0;
                 gas.hydro_acc_z[i] = 0.0;
-                gas.du_dt[i] = 0.0;
                 gas.hydro_dv_x[i] = 0.0;
                 gas.hydro_dv_y[i] = 0.0;
                 gas.hydro_dv_z[i] = 0.0;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Eigen/Dense>
 #include <cstdint>
 
 namespace TimeConstants {
@@ -14,6 +15,115 @@ struct Vec3 {
 
 struct Vec3i {
     int x, y, z;
+};
+
+struct SymMatrix3d {
+    double xx = 0.0, yy = 0.0, zz = 0.0;
+    double xy = 0.0, xz = 0.0, yz = 0.0;
+
+    static constexpr SymMatrix3d Zero() noexcept { return {}; }
+
+    static constexpr SymMatrix3d ScaledIdentity(double s) noexcept {
+        return {s, s, s, 0.0, 0.0, 0.0};
+    }
+
+    static constexpr SymMatrix3d Identity() noexcept {
+        return ScaledIdentity(1.0);
+    }
+
+    constexpr void setZero() noexcept { xx = yy = zz = xy = xz = yz = 0.0; }
+
+    constexpr double trace() const noexcept { return xx + yy + zz; }
+
+    constexpr double frobenius_norm_sq() const noexcept {
+        return xx * xx + yy * yy + zz * zz +
+               2.0 * (xy * xy + xz * xz + yz * yz);
+    }
+
+    // Rank-1 outer product accumulation: this += weight * (d * d^T)
+    constexpr void add_outer_product(double dx, double dy, double dz,
+                                     double weight) noexcept {
+        const double wx = weight * dx;
+        const double wy = weight * dy;
+        const double wz = weight * dz;
+        xx += wx * dx;
+        yy += wy * dy;
+        zz += wz * dz;
+        xy += wx * dy;
+        xz += wx * dz;
+        yz += wy * dz;
+    }
+
+    // Direct symmetric synthesis of Q * diag(evals) * Q^T (6 unique entries)
+    static inline SymMatrix3d from_spectral(
+        const Eigen::Matrix3d& Q, const Eigen::Vector3d& evals) noexcept {
+        const double q00 = Q(0, 0), q01 = Q(0, 1), q02 = Q(0, 2);
+        const double q10 = Q(1, 0), q11 = Q(1, 1), q12 = Q(1, 2);
+        const double q20 = Q(2, 0), q21 = Q(2, 1), q22 = Q(2, 2);
+
+        const double w00 = evals(0) * q00, w01 = evals(1) * q01,
+                     w02 = evals(2) * q02;
+        const double w10 = evals(0) * q10, w11 = evals(1) * q11,
+                     w12 = evals(2) * q12;
+        const double w20 = evals(0) * q20, w21 = evals(1) * q21,
+                     w22 = evals(2) * q22;
+
+        return {w00 * q00 + w01 * q01 + w02 * q02,
+                w10 * q10 + w11 * q11 + w12 * q12,
+                w20 * q20 + w21 * q21 + w22 * q22,
+                w00 * q10 + w01 * q11 + w02 * q12,
+                w00 * q20 + w01 * q21 + w02 * q22,
+                w10 * q20 + w11 * q21 + w12 * q22};
+    }
+
+    static constexpr SymMatrix3d linear_combination(
+        double a, const SymMatrix3d& A, double b,
+        const SymMatrix3d& B) noexcept {
+        return {a * A.xx + b * B.xx, a * A.yy + b * B.yy, a * A.zz + b * B.zz,
+                a * A.xy + b * B.xy, a * A.xz + b * B.xz, a * A.yz + b * B.yz};
+    }
+
+    static SymMatrix3d from_eigen(const Eigen::Matrix3d& M) noexcept {
+        return {M(0, 0),
+                M(1, 1),
+                M(2, 2),
+                0.5 * (M(0, 1) + M(1, 0)),
+                0.5 * (M(0, 2) + M(2, 0)),
+                0.5 * (M(1, 2) + M(2, 1))};
+    }
+
+    Eigen::Matrix3d to_eigen() const noexcept {
+        Eigen::Matrix3d M;
+        M << xx, xy, xz, xy, yy, yz, xz, yz, zz;
+        return M;
+    }
+
+    constexpr SymMatrix3d operator*(double s) const noexcept {
+        return {xx * s, yy * s, zz * s, xy * s, xz * s, yz * s};
+    }
+
+    constexpr SymMatrix3d& operator*=(double s) noexcept {
+        xx *= s;
+        yy *= s;
+        zz *= s;
+        xy *= s;
+        xz *= s;
+        yz *= s;
+        return *this;
+    }
+
+    inline Eigen::Vector3d operator*(const Eigen::Vector3d& v) const noexcept {
+        return {xx * v.x() + xy * v.y() + xz * v.z(),
+                xy * v.x() + yy * v.y() + yz * v.z(),
+                xz * v.x() + yz * v.y() + zz * v.z()};
+    }
+
+    constexpr double operator()(int r, int c) const noexcept {
+        if (r == c) return (r == 0) ? xx : ((r == 1) ? yy : zz);
+        if ((r == 0 && c == 1) || (r == 1 && c == 0)) return xy;
+        if ((r == 0 && c == 2) || (r == 2 && c == 0)) return xz;
+        return yz;
+    }
 };
 
 struct KickWork {

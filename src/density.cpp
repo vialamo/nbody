@@ -68,15 +68,9 @@ inline void evaluate_density_sum_from_cache(double h,
 }
 
 void accumulate_moment_tensor(const GasParticleSystem& gas, size_t particle_idx,
-                              double h, const Vec3& domain_size, double& e00,
-                              double& e01, double& e02, double& e11,
-                              double& e12, double& e22, double& weight_sum) {
-    e00 = 0.0;
-    e01 = 0.0;
-    e02 = 0.0;
-    e11 = 0.0;
-    e12 = 0.0;
-    e22 = 0.0;
+                              double h, const Vec3& domain_size, SymMatrix3d& E,
+                              double& weight_sum) {
+    E.setZero();
     weight_sum = 0.0;
 
     const double* pos_x = gas.pos_x.data();
@@ -108,12 +102,7 @@ void accumulate_moment_tensor(const GasParticleSystem& gas, size_t particle_idx,
                            const double weight = W * (mass[j] / rho[j]);
 #endif
 
-                           e00 += dx * dx * weight;
-                           e01 += dx * dy * weight;
-                           e02 += dx * dz * weight;
-                           e11 += dy * dy * weight;
-                           e12 += dy * dz * weight;
-                           e22 += dz * dz * weight;
+                           E.add_outer_product(dx, dy, dz, weight);
                            weight_sum += weight;
                        }
                    });
@@ -155,12 +144,11 @@ inline void evaluate_flat_top_c2_filter(double s, double eps, double& out_w,
 double build_dual_metric_matrices(const GasParticleSystem& gas,
                                   size_t particle_idx, double h,
                                   const Vec3& domain_size, double eps,
-                                  Eigen::Matrix3d& B_grad,
-                                  Eigen::Matrix3d& B_face,
+                                  SymMatrix3d& B_grad, SymMatrix3d& B_face,
                                   double& out_stencil_quality) {
-    double e00, e01, e02, e11, e12, e22, weight_sum;
-    accumulate_moment_tensor(gas, particle_idx, h, domain_size, e00, e01, e02,
-                             e11, e12, e22, weight_sum);
+    SymMatrix3d E;
+    double weight_sum = 0.0;
+    accumulate_moment_tensor(gas, particle_idx, h, domain_size, E, weight_sum);
 
     const double h_sq = h * h;
 #ifdef USE_GEOMETRIC_MATRIX
@@ -180,30 +168,26 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
     }
 
     const double inv_E_ref = 1.0 / E_ref;
-    const double trace_E = e00 + e11 + e22;
+    const double trace_E = E.trace();
 
     // Isolated or subnormal-trace particle: zero gradient, isotropic face
     if (!(trace_E > 1e-30 * E_ref)) {
         B_grad.setZero();
-        B_face = inv_E_ref * Eigen::Matrix3d::Identity();
+        B_face = SymMatrix3d::ScaledIdentity(inv_E_ref);
         out_stencil_quality = 0.0;
         return -1.0;
     }
 
-    // Trace-normalize S_tilde so tr(S_tilde) == 3 and eigenvalues lie in [0, 3]
+    // Trace-normalize E so tr(E) == 3 and eigenvalues lie in [0, 3]
     // regardless of box units, h, or sub-h_min clump compactness
     const double mean_eig_E = trace_E / 3.0;
     const double inv_mean_eig_E = 1.0 / mean_eig_E;
 
-    Eigen::Matrix3d S_tilde;
-    S_tilde << e00 * inv_mean_eig_E, e01 * inv_mean_eig_E, e02 * inv_mean_eig_E,
-        e01 * inv_mean_eig_E, e11 * inv_mean_eig_E, e12 * inv_mean_eig_E,
-        e02 * inv_mean_eig_E, e12 * inv_mean_eig_E, e22 * inv_mean_eig_E;
-
-    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(S_tilde);
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(
+        (E * inv_mean_eig_E).to_eigen());
     if (solver.info() != Eigen::Success) {
         B_grad.setZero();
-        B_face = inv_E_ref * Eigen::Matrix3d::Identity();
+        B_face = SymMatrix3d::ScaledIdentity(inv_E_ref);
         out_stencil_quality = 0.0;
         return -1.0;
     }
@@ -212,7 +196,7 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
     const double max_tilde = tilde_evals(2);  // Sorted ascending
     if (!(max_tilde > 0.0)) {
         B_grad.setZero();
-        B_face = inv_E_ref * Eigen::Matrix3d::Identity();
+        B_face = SymMatrix3d::ScaledIdentity(inv_E_ref);
         out_stencil_quality = 0.0;
         return -1.0;
     }
@@ -268,12 +252,8 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
     }
 
     const Eigen::Matrix3d& Q = solver.eigenvectors();
-    B_grad = Q * bg_evals.asDiagonal() * Q.transpose();
-    B_face = Q * bf_evals.asDiagonal() * Q.transpose();
-
-    // Enforce exact bit-symmetry so pairwise face areas satisfy A_ji = -A_ij
-    B_grad = 0.5 * (B_grad + B_grad.transpose());
-    B_face = 0.5 * (B_face + B_face.transpose());
+    B_grad = SymMatrix3d::from_spectral(Q, bg_evals);
+    B_face = SymMatrix3d::from_spectral(Q, bf_evals);
     out_stencil_quality = std::clamp(quality, 0.0, 1.0);
 
     return cond_num;
@@ -282,94 +262,69 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
 #else  // !USE_DUAL_METRIC_MFM
 
 // Trace-normalized symmetric 3x3 inverse + Frobenius condition number.
-// Completely invariant to h/box scale; sets B = 0 and returns -1.0 if singular
-inline double invert_symmetric_and_compute_condition(double e00, double e01,
-                                                     double e02, double e11,
-                                                     double e12, double e22,
-                                                     Eigen::Matrix3d& B) {
-    const double trace = e00 + e11 + e22;
+// Invariant to h/box scale; sets B = 0 and returns -1.0 if singular
+inline double invert_symmetric_and_compute_condition(const SymMatrix3d& E,
+                                                     SymMatrix3d& B) {
+    const double trace = E.trace();
     if (!(trace > 0.0)) {
         B.setZero();
         return -1.0;
     }
 
     const double inv_scale = 3.0 / trace;
-    const double s00 = e00 * inv_scale;
-    const double s01 = e01 * inv_scale;
-    const double s02 = e02 * inv_scale;
-    const double s11 = e11 * inv_scale;
-    const double s12 = e12 * inv_scale;
-    const double s22 = e22 * inv_scale;
+    const SymMatrix3d S = E * inv_scale;
 
-    // 6 unique cofactors of the normalized symmetric matrix
-    const double c00 = s11 * s22 - s12 * s12;
-    const double c01 = s02 * s12 - s01 * s22;
-    const double c02 = s01 * s12 - s02 * s11;
-    const double c11 = s00 * s22 - s02 * s02;
-    const double c12 = s01 * s02 - s00 * s12;
-    const double c22 = s00 * s11 - s01 * s01;
+    // 6 unique cofactors of the trace-normalized symmetric matrix
+    const SymMatrix3d C{
+        S.yy * S.zz - S.yz * S.yz,  // xx
+        S.xx * S.zz - S.xz * S.xz,  // yy
+        S.xx * S.yy - S.xy * S.xy,  // zz
+        S.xz * S.yz - S.xy * S.zz,  // xy
+        S.xy * S.yz - S.xz * S.yy,  // xz
+        S.xy * S.xz - S.xx * S.yz   // yz
+    };
 
-    // By AM-GM on positive semi-definite E with tr(S) = 3, det_norm in [0, 1]
-    const double det_norm = s00 * c00 + s01 * c01 + s02 * c02;
+    const double det_norm = S.xx * C.xx + S.xy * C.xy + S.xz * C.xz;
     if (!(det_norm > 1e-18)) {
         B.setZero();
         return -1.0;
     }
 
     const double inv_det_norm = 1.0 / det_norm;
-    const double factor = inv_det_norm * inv_scale;
+    B = C * (inv_det_norm * inv_scale);
 
-    B(0, 0) = c00 * factor;
-    B(0, 1) = c01 * factor;
-    B(0, 2) = c02 * factor;
-    B(1, 0) = B(0, 1);
-    B(1, 1) = c11 * factor;
-    B(1, 2) = c12 * factor;
-    B(2, 0) = B(0, 2);
-    B(2, 1) = B(1, 2);
-    B(2, 2) = c22 * factor;
-
-    const double norm_s_sq = s00 * s00 + s11 * s11 + s22 * s22 +
-                             2.0 * (s01 * s01 + s02 * s02 + s12 * s12);
-    const double norm_c_sq = c00 * c00 + c11 * c11 + c22 * c22 +
-                             2.0 * (c01 * c01 + c02 * c02 + c12 * c12);
-
-    return (1.0 / 3.0) * std::sqrt(norm_s_sq * norm_c_sq) * inv_det_norm;
+    return (1.0 / 3.0) *
+           std::sqrt(S.frobenius_norm_sq() * C.frobenius_norm_sq()) *
+           inv_det_norm;
 }
 
 double build_matrix_and_compute_condition(const GasParticleSystem& gas,
                                           size_t particle_idx, double h,
                                           const Vec3& domain_size,
-                                          double max_cond_num,
-                                          Eigen::Matrix3d& B) {
-    double e00, e01, e02, e11, e12, e22, weight_sum;
-    accumulate_moment_tensor(gas, particle_idx, h, domain_size, e00, e01, e02,
-                             e11, e12, e22, weight_sum);
+                                          double max_cond_num, SymMatrix3d& B) {
+    SymMatrix3d E;
+    double weight_sum = 0.0;
+    accumulate_moment_tensor(gas, particle_idx, h, domain_size, E, weight_sum);
     (void)weight_sum;
 
 // #define TIKHONOV_REGULARIZATION
 #ifndef TIKHONOV_REGULARIZATION
     (void)max_cond_num;
-    return invert_symmetric_and_compute_condition(e00, e01, e02, e11, e12, e22,
-                                                  B);
+    return invert_symmetric_and_compute_condition(E, B);
 #else
-    Eigen::Matrix3d E;
-    E << e00, e01, e02, e01, e11, e12, e02, e12, e22;
-
-    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(E);
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(E.to_eigen());
     if (solver.info() != Eigen::Success) {
         B.setZero();
         return -1.0;
     }
 
     const Eigen::Vector3d evals = solver.eigenvalues();
-    const double max_eval = evals(2);  // SelfAdjointEigenSolver sorts ascending
+    const double max_eval = evals(2);
     if (!(max_eval > 0.0)) {
         B.setZero();
         return -1.0;
     }
 
-    // Unregularized Frobenius condition number
     double cond_num = -1.0;
     if (evals(0) > 1e-18 * max_eval) {
         const double norm_e_sq =
@@ -380,7 +335,6 @@ double build_matrix_and_compute_condition(const GasParticleSystem& gas,
         cond_num = (1.0 / 3.0) * std::sqrt(norm_e_sq * norm_inv_sq);
     }
 
-    // Damped Tikhonov filter: lam / (lam^2 + threshold^2)
     const double relative_tolerance_factor =
         (max_cond_num > 1.0) ? (1.0 / max_cond_num) : 1e-2;
     const double threshold = relative_tolerance_factor * max_eval;
@@ -391,9 +345,7 @@ double build_matrix_and_compute_condition(const GasParticleSystem& gas,
         inv_evals(d) = lam / (lam * lam + threshold_sq);
     }
 
-    B = solver.eigenvectors() * inv_evals.asDiagonal() *
-        solver.eigenvectors().transpose();
-
+    B = SymMatrix3d::from_spectral(solver.eigenvectors(), inv_evals);
     return cond_num;
 #endif
 }
@@ -546,7 +498,7 @@ void compute_density_and_h(GasParticleSystem& gas, const Config& config,
         // Implicit OpenMP barrier here ensures all h and rho
         // updates are globally visible before Pass 2 reads neighbor rho[j]
 
-// Volume-Weighted MFM Matrix B & Condition Number
+        // MFM Matrix B & Condition Number
 #pragma omp for schedule(dynamic, 64)
         for (size_t k = 0; k < num_active; ++k) {
             const size_t i = static_cast<size_t>(gas.active_indices[k]);

@@ -17,8 +17,6 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     pressure.reserve(config.num_gas_particles);
     total_energy.reserve(config.num_gas_particles);
     u.reserve(config.num_gas_particles);
-    du_dt.reserve(config.num_gas_particles);
-    de_dt.reserve(config.num_gas_particles);
     metal_frac.reserve(config.num_gas_particles);
     diff_coeff.reserve(config.num_gas_particles);
 
@@ -83,14 +81,12 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     omega.push_back(1.0);
     pressure.push_back(0.0);
     u.push_back(initial_u);
-    du_dt.push_back(0.0);
-    de_dt.push_back(0.0);
     metal_frac.push_back(z_metal);
     diff_coeff.push_back(0.0);
-    B_matrix.push_back(Eigen::Matrix3d::Zero());
+    B_matrix.push_back(SymMatrix3d::Zero());
 
 #ifdef USE_DUAL_METRIC_MFM
-    B_face_matrix.push_back(Eigen::Matrix3d::Zero());
+    B_face_matrix.push_back(SymMatrix3d::Zero());
     stencil_quality.push_back(0.0);
 #endif
 
@@ -153,8 +149,6 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(pressure, scratch_double, sorted_indices);
     permute_array(total_energy, scratch_double, sorted_indices);
     permute_array(u, scratch_double, sorted_indices);
-    permute_array(du_dt, scratch_double, sorted_indices);
-    permute_array(de_dt, scratch_double, sorted_indices);
     permute_array(metal_frac, scratch_double, sorted_indices);
     permute_array(diff_coeff, scratch_double, sorted_indices);
 
@@ -588,8 +582,6 @@ void GasParticleSystem::remove_particles(
         swap_and_pop(pressure, idx, n);
         swap_and_pop(total_energy, idx, n);
         swap_and_pop(u, idx, n);
-        swap_and_pop(du_dt, idx, n);
-        swap_and_pop(de_dt, idx, n);
         swap_and_pop(metal_frac, idx, n);
         swap_and_pop(diff_coeff, idx, n);
         swap_and_pop(B_matrix, idx, n);

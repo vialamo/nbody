@@ -26,17 +26,14 @@ class GasParticleSystem : public ParticleBase {
     std::vector<double>
         total_energy;           // Specific total energy [Code Velocity^2]
     std::vector<double> u;      // Specific internal energy [Code Velocity^2]
-    std::vector<double> du_dt;  // Rate of change of specific internal energy
-                                // [Code Velocity^2 / Code Time]
-    std::vector<double> de_dt;  // Rate of change of specific total energy [Code
-                                // Velocity^2 / Code Time]
+
     std::vector<double>
         metal_frac;  // Dimensionless metallicity mass fraction [0.0 to 1.0]
-    std::vector<Eigen::Matrix3d>
+    std::vector<SymMatrix3d>
         B_matrix;  // Geometric inverse matrix [1 / Code Length^2]
 
 #ifdef USE_DUAL_METRIC_MFM
-    std::vector<Eigen::Matrix3d> B_face_matrix;
+    std::vector<SymMatrix3d> B_face_matrix;
     std::vector<double> stencil_quality;
 #endif
 
@@ -136,7 +133,7 @@ class GasParticleSystem : public ParticleBase {
 
     // Reusable scratch buffers for sort_arrays()
     std::vector<Eigen::Vector3d> scratch_vec3;
-    std::vector<Eigen::Matrix3d> scratch_mat3;
+    std::vector<SymMatrix3d> scratch_mat3;
     std::vector<KickWork> scratch_kick_work;
 
     uint64_t next_id = 0;
