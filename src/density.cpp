@@ -17,8 +17,7 @@ namespace DensitySolver {
 
 namespace {
 
-// Slight gather slack avoids re-walking the LBVH when h grows by a few percent
-// across Newton-Raphson iterations in expanding flows
+// Small margin avoids re-walking the LBVH when h grows by a few percent
 constexpr double CACHE_PAD_FACTOR = 1.08;
 
 void gather_neighbor_distances(const GasParticleSystem& gas,
@@ -67,19 +66,17 @@ inline void evaluate_density_sum_from_cache(double h,
     out_num_neighb = count;
 }
 
-void accumulate_moment_tensor(const GasParticleSystem& gas, size_t particle_idx,
-                              double h, const Vec3& domain_size, SymMatrix3d& E,
-                              double& weight_sum) {
+void compute_E_matrix(const GasParticleSystem& gas, size_t particle_idx,
+                      double h, const Vec3& domain_size, SymMatrix3d& E,
+                      double& weight_sum) {
     E.setZero();
     weight_sum = 0.0;
 
     const double* pos_x = gas.pos_x.data();
     const double* pos_y = gas.pos_y.data();
     const double* pos_z = gas.pos_z.data();
-#ifndef USE_GEOMETRIC_MATRIX
     const double* mass = gas.mass.data();
     const double* rho = gas.rho.data();
-#endif
 
     const double p1_x = pos_x[particle_idx];
     const double p1_y = pos_y[particle_idx];
@@ -96,11 +93,7 @@ void accumulate_moment_tensor(const GasParticleSystem& gas, size_t particle_idx,
                            double W = 0.0;
                            Kernels::cubic_spline_value(r, h, W);
 
-#ifdef USE_GEOMETRIC_MATRIX
-                           const double weight = W;
-#else
                            const double weight = W * (mass[j] / rho[j]);
-#endif
 
                            E.add_outer_product(dx, dy, dz, weight);
                            weight_sum += weight;
@@ -110,16 +103,7 @@ void accumulate_moment_tensor(const GasParticleSystem& gas, size_t particle_idx,
 
 #ifdef USE_DUAL_METRIC_MFM
 
-// Continuum 1D second moment of the 3D cubic spline kernel on [0, h]:
-// (1/3) * \int_0^h r^2 W(r, h) 4 pi r^2 dr = (3 / 40) h^2 = 0.075 h^2
-constexpr double CUBIC_SPLINE_SECOND_MOMENT = 0.075;
-
-// Minimum neighbor kernel-volume fraction before an almost-empty void stencil
-// smoothly anchors its gradient scale back to E_ref (prevents single-neighbor
-// grazing pops at r -> h while staying 1.0 in all populated stencils/clumps)
-constexpr double MIN_NEIGHBOR_WEIGHT_FRAC = 0.10;
-
-// Compactly-transitioned C^2 quintic window on s >= 0:
+// C^2 quintic smoothstep function on s >= 0:
 // - s >= eps: w = 1, b_inv = 1 / s (exact inverse, zero asymptotic floor)
 // - 0 < s < eps: t = s / eps, w = t^3 (10 - 15t + 6t^2), b_inv = w / s
 //   evaluated without dividing by s, matching 1/s in value, 1st, and 2nd
@@ -146,20 +130,9 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
                                   const Vec3& domain_size, double eps,
                                   SymMatrix3d& B_grad, SymMatrix3d& B_face,
                                   double& out_stencil_quality) {
-    SymMatrix3d E;
-    double weight_sum = 0.0;
-    accumulate_moment_tensor(gas, particle_idx, h, domain_size, E, weight_sum);
-
+    // Compute E_ref
     const double h_sq = h * h;
-#ifdef USE_GEOMETRIC_MATRIX
-    const double n_i = gas.rho[particle_idx] / gas.mass[particle_idx];
-    const double E_ref = CUBIC_SPLINE_SECOND_MOMENT * n_i * h_sq;
-    const double weight_sum_norm = (n_i > 0.0) ? (weight_sum / n_i) : 0.0;
-#else
-    const double E_ref = CUBIC_SPLINE_SECOND_MOMENT * h_sq;
-    const double weight_sum_norm = weight_sum;
-#endif
-
+    const double E_ref = Kernels::CUBIC_SPLINE_AXIS_VARIANCE * h_sq;
     if (!(E_ref > 0.0)) {
         B_grad.setZero();
         B_face.setZero();
@@ -167,6 +140,10 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
         return -1.0;
     }
 
+    // Compute E matrix
+    SymMatrix3d E;
+    double weight_sum = 0.0;
+    compute_E_matrix(gas, particle_idx, h, domain_size, E, weight_sum);
     const double inv_E_ref = 1.0 / E_ref;
     const double trace_E = E.trace();
 
@@ -179,7 +156,7 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
     }
 
     // Trace-normalize E so tr(E) == 3 and eigenvalues lie in [0, 3]
-    // regardless of box units, h, or sub-h_min clump compactness
+    // regardless of box units, h, or clump compactness
     const double mean_eig_E = trace_E / 3.0;
     const double inv_mean_eig_E = 1.0 / mean_eig_E;
 
@@ -192,35 +169,42 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
         return -1.0;
     }
 
-    const Eigen::Vector3d tilde_evals = solver.eigenvalues();
-    const double max_tilde = tilde_evals(2);  // Sorted ascending
-    if (!(max_tilde > 0.0)) {
+    const Eigen::Vector3d norm_evals = solver.eigenvalues();
+    const double max_norm_eval = norm_evals(2);  // Sorted ascending
+    if (!(max_norm_eval > 0.0)) {
         B_grad.setZero();
         B_face = SymMatrix3d::ScaledIdentity(inv_E_ref);
         out_stencil_quality = 0.0;
         return -1.0;
     }
 
-    // Diagnostic unregularized Frobenius condition number for HDF5 snapshots
+    // Diagnostic condition number for HDF5 snapshots
     double cond_num = -1.0;
-    if (tilde_evals(0) > 1e-18 * max_tilde) {
-        const double norm_s_sq = tilde_evals(0) * tilde_evals(0) +
-                                 tilde_evals(1) * tilde_evals(1) +
-                                 tilde_evals(2) * tilde_evals(2);
-        const double norm_inv_sq = 1.0 / (tilde_evals(0) * tilde_evals(0)) +
-                                   1.0 / (tilde_evals(1) * tilde_evals(1)) +
-                                   1.0 / (tilde_evals(2) * tilde_evals(2));
+    if (norm_evals(0) > 1e-18 * max_norm_eval) {
+        const double norm_s_sq = norm_evals(0) * norm_evals(0) +
+                                 norm_evals(1) * norm_evals(1) +
+                                 norm_evals(2) * norm_evals(2);
+        const double norm_inv_sq = 1.0 / (norm_evals(0) * norm_evals(0)) +
+                                   1.0 / (norm_evals(1) * norm_evals(1)) +
+                                   1.0 / (norm_evals(2) * norm_evals(2));
         cond_num = (1.0 / 3.0) * std::sqrt(norm_s_sq * norm_inv_sq);
     }
 
     // Decoupled reference scales:
     // - B_grad anchors to tr(E)/3 in all populated stencils (shell_trust == 1),
-    //   preserving exact 2nd-order gradients even in sub-h_min 3D clumps, while
-    //   blending smoothly to E_ref if a void stencil is nearly empty.
-    // - B_face anchors to E_ref = 0.075 h^2 so pressure forces remain CFL-safe
+    //   preserving exact 2nd-order gradients, while blending smoothly to E_ref
+    //   if a void stencil is nearly empty.
+    // - B_face anchors to E_ref = Kernels::CUBIC_SPLINE_AXIS_VARIANCE * h^2 so
+    // pressure forces remain CFL-safe
+
+    // Minimum neighbor weight sum (sum_j V_j * W_ij) for a well-populated
+    // stencil. Below it (nearly empty voids), B_grad blends its reference scale
+    // to E_ref so gradients fade smoothly to zero when a lone neighbor crosses
+    // r = h
+    constexpr double MIN_NEIGHBOR_WEIGHT_FRAC = 0.10;
     double shell_trust = 0.0;
     double unused_shell_inv = 0.0;
-    evaluate_flat_top_c2_filter(weight_sum_norm, MIN_NEIGHBOR_WEIGHT_FRAC,
+    evaluate_flat_top_c2_filter(weight_sum, MIN_NEIGHBOR_WEIGHT_FRAC,
                                 shell_trust, unused_shell_inv);
 
     const double E_grad_ref = mean_eig_E + (1.0 - shell_trust) * E_ref;
@@ -234,17 +218,17 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
     double quality = shell_trust;
 
     for (int d = 0; d < 3; ++d) {
-        const double lam_tilde = std::max(0.0, tilde_evals(d));
+        const double norm_eval = std::max(0.0, norm_evals(d));
 
         double w_grad = 0.0;
-        double bg_norm = 0.0;
-        evaluate_flat_top_c2_filter(lam_tilde * grad_scale, eps, w_grad,
-                                    bg_norm);
-        bg_evals(d) = bg_norm * inv_E_grad_ref;
+        double bg_inv_norm = 0.0;
+        evaluate_flat_top_c2_filter(norm_eval * grad_scale, eps, w_grad,
+                                    bg_inv_norm);
+        bg_evals(d) = bg_inv_norm * inv_E_grad_ref;
 
         double w_face = 0.0;
         double bf_inv_norm = 0.0;
-        evaluate_flat_top_c2_filter(lam_tilde * face_scale, eps, w_face,
+        evaluate_flat_top_c2_filter(norm_eval * face_scale, eps, w_face,
                                     bf_inv_norm);
         bf_evals(d) = (bf_inv_norm + (1.0 - w_face)) * inv_E_ref;
 
@@ -261,7 +245,7 @@ double build_dual_metric_matrices(const GasParticleSystem& gas,
 
 #else  // !USE_DUAL_METRIC_MFM
 
-// Trace-normalized symmetric 3x3 inverse + Frobenius condition number.
+// Trace-normalized symmetric 3x3 inverse + condition number.
 // Invariant to h/box scale; sets B = 0 and returns -1.0 if singular
 inline double invert_symmetric_and_compute_condition(const SymMatrix3d& E,
                                                      SymMatrix3d& B) {
@@ -304,7 +288,7 @@ double build_matrix_and_compute_condition(const GasParticleSystem& gas,
                                           SymMatrix3d& B) {
     SymMatrix3d E;
     double weight_sum = 0.0;
-    accumulate_moment_tensor(gas, particle_idx, h, domain_size, E, weight_sum);
+    compute_E_matrix(gas, particle_idx, h, domain_size, E, weight_sum);
     (void)weight_sum;
     return invert_symmetric_and_compute_condition(E, B);
 }

@@ -327,11 +327,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     face.p_L = std::max(face.p_L, p_eos_L);
                     face.p_R = std::max(face.p_R, p_eos_R);
 
-#ifdef USE_MIDPOINT_QUADRATURE
-                    double fraction_i = 0.5;
-#else
                     double fraction_i = p_i.h / (p_i.h + p_j.h);
-#endif
                     Eigen::Vector3d v_frame =
                         p_i.vel + fraction_i * (p_j.vel - p_i.vel);
 

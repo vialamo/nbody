@@ -175,12 +175,8 @@ TEST_CASE("MFM Gradient Estimator recovers linear fields", "[hydro][mfm_gradient
             if (r < gas.h[i] && r > 1e-12) {
                 double W = 0.0;
                 Kernels::cubic_spline_value(r, gas.h[i], W);
-#ifdef USE_GEOMETRIC_MATRIX
-                double weight = W;
-#else
                 double V_j = gas.mass[j] / gas.rho[j];
                 double weight = W * V_j;
-#endif
                 E.add_outer_product(dx, dy, dz, weight);
             }
         }

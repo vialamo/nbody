@@ -101,14 +101,9 @@ Eigen::Vector3d compute_face_area_vector(
     Kernels::cubic_spline_value(r, p_i.h, W_i);
     Kernels::cubic_spline_value(r, p_j.h, W_j);
 
-#ifdef USE_GEOMETRIC_MATRIX
-    const double c_i = V_j * W_i;
-    const double c_j = V_i * W_j;
-#else
     const double V_ij = V_i * V_j;
     const double c_i = V_ij * W_i;
     const double c_j = V_ij * W_j;
-#endif
 
     Eigen::Vector3d Area_vec;
     if (W_i > 0.0 && W_j > 0.0) {
@@ -199,11 +194,7 @@ ParticleGradients compute_single_particle_gradients(
             Eigen::Vector3d dx_vec(neighbors[n].dx, neighbors[n].dy,
                                    neighbors[n].dz);
             double V_j = data.mass[j] / data.rho[j];
-#ifdef USE_GEOMETRIC_MATRIX
-            double weight = W;
-#else
             double weight = W * V_j;
-#endif
 
             sum_rho += (data.rho[j] - data.rho[i]) * dx_vec * weight;
             sum_p += (data.pressure[j] - data.pressure[i]) * dx_vec * weight;
@@ -225,11 +216,7 @@ ParticleGradients compute_single_particle_gradients(
         for (size_t n = 0; n < num_neighbors; ++n) {
             int j = neighbors[n].index;
 
-#ifdef USE_MIDPOINT_QUADRATURE
-            double fraction_i = 0.5;
-#else
             double fraction_i = data.h[i] / (data.h[i] + data.h[j]);
-#endif
             Eigen::Vector3d dx_face_i =
                 fraction_i * Eigen::Vector3d(neighbors[n].dx, neighbors[n].dy,
                                              neighbors[n].dz);
@@ -285,12 +272,13 @@ ParticleGradients compute_single_particle_gradients(
         // Hydro faces still use zeroth-order states via used_sph_fallback,
         // but we compute a safe SPH kernel gradient so downstream consumers
         // (StarFormation div_v check, metal diffusion, HDF5 grad_p) do not
-        // spuriously see zero gradients in dense min_h_cap-clamped cores
+        // spuriously see zero gradients
         const double inv_omega_i =
             (data.omega != nullptr && data.omega[i] > 0.0)
                 ? (1.0 / data.omega[i])
                 : 1.0;
         const double V_i = data.mass[i] / data.rho[i];
+        const double coeff_i = -V_i * inv_omega_i;
 
         for (size_t n = 0; n < num_neighbors; ++n) {
             const double r = neighbors[n].r;
@@ -298,22 +286,18 @@ ParticleGradients compute_single_particle_gradients(
 
             const int j = neighbors[n].index;
             const double dW_dr = Kernels::cubic_spline_gradient(r, data.h[i]);
-            const double V_j = data.mass[j] / data.rho[j];
             const Eigen::Vector3d dx_vec(neighbors[n].dx, neighbors[n].dy,
                                          neighbors[n].dz);
 
-            // Neighbor-volume weight for scalar fields; variational V_i weight
-            // for velocity so isotropic 3D infall / Hubble flow is exact
-            const Eigen::Vector3d grad_W_scalar =
-                (-V_j * inv_omega_i * dW_dr / r) * dx_vec;
-            const Eigen::Vector3d grad_W_vel =
-                (-V_i * inv_omega_i * dW_dr / r) * dx_vec;
+            // Number-density SPH weight V_i / Omega_i (mass-free since
+            // V_i = 1 / n_i), keeping div(v) exact in 3D Hubble flow
+            const Eigen::Vector3d grad_W = (coeff_i * dW_dr / r) * dx_vec;
 
-            out.grad_rho += (data.rho[j] - data.rho[i]) * grad_W_scalar;
-            out.grad_p += (data.pressure[j] - data.pressure[i]) * grad_W_scalar;
-            out.grad_vx += (data.vel_x[j] - data.vel_x[i]) * grad_W_vel;
-            out.grad_vy += (data.vel_y[j] - data.vel_y[i]) * grad_W_vel;
-            out.grad_vz += (data.vel_z[j] - data.vel_z[i]) * grad_W_vel;
+            out.grad_rho += (data.rho[j] - data.rho[i]) * grad_W;
+            out.grad_p += (data.pressure[j] - data.pressure[i]) * grad_W;
+            out.grad_vx += (data.vel_x[j] - data.vel_x[i]) * grad_W;
+            out.grad_vy += (data.vel_y[j] - data.vel_y[i]) * grad_W;
+            out.grad_vz += (data.vel_z[j] - data.vel_z[i]) * grad_W;
         }
     }
 #endif
@@ -337,10 +321,9 @@ ReconstructedFace compute_face_reconstruction(
         p_i, grad_i.ill_conditioned, p_j, grad_j.ill_conditioned, B_matrix_i,
         B_matrix_j, face.r, dx_vec, face.used_sph_fallback);
 
-    // Minimum face area magnitude before the face is discarded as degenerate
-    constexpr double MIN_FACE_AREA_EPSILON = 1e-20;
-    double A_mag = face.area_vec.norm();
-    if (A_mag < MIN_FACE_AREA_EPSILON) return face;
+    const double area_floor = 1e-20 * (p_i.h * p_i.h + p_j.h * p_j.h);
+    const double A_mag = face.area_vec.norm();
+    if (!(A_mag >= area_floor)) return face;
 
     face.n = face.area_vec / A_mag;
 
@@ -361,11 +344,7 @@ ReconstructedFace compute_face_reconstruction(
     }
 #endif
 
-#ifdef USE_MIDPOINT_QUADRATURE
-    double fraction_i = 0.5;
-#else
     double fraction_i = p_i.h / (p_i.h + p_j.h);
-#endif
     double fraction_j = 1.0 - fraction_i;
 
     Eigen::Vector3d dx_face_i = fraction_i * dx_vec;
