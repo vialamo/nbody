@@ -6,7 +6,7 @@
 #include "ini.h"
 #include "math_utils.h"
 
-constexpr double total_mass = 1.0;
+constexpr double base_box_mass = 1.0;
 
 void Config::init_derived_units() {
     // Length
@@ -40,9 +40,10 @@ void Config::init_derived_units() {
     // units of Solar Masses per cubic Megaparsec (M_sun / Mpc^3)
     constexpr double rho_crit_base_msun_mpc3 = 2.775e11;
     double rho_crit = rho_crit_base_msun_mpc3 * (hubble_h * hubble_h);
-    double box_volume_mpc3 = box_size_mpc.x * box_size_mpc.y * box_size_mpc.z;
-    double total_mass_msun = omega_m * rho_crit * box_volume_mpc3;
-    unit_mass_msun = total_mass_msun / total_mass;
+    double box_volume_mpc3 =
+        box_size_mpc_1d * box_size_mpc_1d * box_size_mpc_1d;
+    double base_box_mass_msun = omega_m * rho_crit * box_volume_mpc3;
+    unit_mass_msun = base_box_mass_msun / base_box_mass;
 
     // Thermodynamics derived factors
     // T = u * (gamma - 1) * mu * m_p / k_B
@@ -87,12 +88,16 @@ void Config::compute_derived_data() {
     cutoff_radius = cutoff_radius_cells * cell_size;
     cutoff_radius_squared = cutoff_radius * cutoff_radius;
 
-    num_dm_particles =
-        num_dm_particles_1d * num_dm_particles_1d * num_dm_particles_1d;
-    num_gas_particles =
-        num_gas_particles_1d * num_gas_particles_1d * num_gas_particles_1d;
+    const size_t x_fac = static_cast<size_t>(domain_size_x_factor);
+    const size_t n_dm_1d = static_cast<size_t>(num_dm_particles_1d);
+    const size_t n_gas_1d = static_cast<size_t>(num_gas_particles_1d);
 
-    G = std::pow(domain_size_1d, 3) / (6.0 * M_PI * total_mass);
+    num_dm_particles = x_fac * n_dm_1d * n_dm_1d * n_dm_1d;
+    num_gas_particles = x_fac * n_gas_1d * n_gas_1d * n_gas_1d;
+
+    const double base_box_volume_code =
+        domain_size_1d * domain_size_1d * domain_size_1d;
+    G = base_box_volume_code / (6.0 * M_PI * base_box_mass);
 
     int active_particles_1d =
         std::max(num_dm_particles_1d, num_gas_particles_1d);
@@ -112,9 +117,8 @@ void Config::compute_derived_data() {
     ti_pm_step = TimeConstants::TIMEBASE >> pm_max_bin_depth;
     if (ti_pm_step == 0) ti_pm_step = 1;
 
-    double total_gas_mass = total_mass * (omega_baryon / omega_m);
-    mean_gas_density_code =
-        total_gas_mass / (domain_size.x * domain_size.y * domain_size.z);
+    double base_gas_mass = base_box_mass * (omega_baryon / omega_m);
+    mean_gas_density_code = base_gas_mass / base_box_volume_code;
 
     init_derived_units();
 }
@@ -248,6 +252,8 @@ void Config::load(const std::string& filename) {
         config_file.get_double("stars", "sf_efficiency", sf_efficiency);
     sf_require_converging_flow = config_file.get_bool(
         "stars", "sf_require_converging_flow", sf_require_converging_flow);
+    sf_eos_temp_margin_dex = config_file.get_double(
+        "stars", "sf_eos_temp_margin_dex", sf_eos_temp_margin_dex);
 
     enable_sn_feedback =
         config_file.get_bool("stars", "enable_sn_feedback", enable_sn_feedback);
@@ -302,6 +308,10 @@ void Config::load(const std::string& filename) {
 
     num_threads = config_file.get_int("HPC", "num_threads", num_threads);
 
+    if (domain_size_x_factor < 1) {
+        throw std::runtime_error(
+            "Error: domain_size_x_factor must be at least 1.");
+    }
     if (omega_m <= 0) {
         throw std::runtime_error("Error: omega_m must be greater than zero.");
     }
@@ -309,6 +319,25 @@ void Config::load(const std::string& filename) {
         throw std::runtime_error(
             "Error: omega_baryon cannot be larger than total omega_m.");
     }
+    if (omega_baryon < 0.0) {
+        throw std::runtime_error("Error: omega_baryon cannot be negative.");
+    }
+    if (expanding_universe) {
+        if (omega_lambda < 0.0) {
+            throw std::runtime_error(
+                "Error: omega_lambda must be non-negative for expanding "
+                "cosmologies.");
+        }
+        constexpr double flatness_tol = 1e-4;
+        const double omega_total = omega_m + omega_lambda;
+        if (std::abs(omega_total - 1.0) > flatness_tol) {
+            throw std::runtime_error(
+                "Error: Expanding cosmology requires a flat universe "
+                "(omega_m + omega_lambda = 1.0), got " +
+                std::to_string(omega_total) + ".");
+        }
+    }
+
     if (hubble_h <= 0.0 || hubble_h > 2.0) {
         throw std::runtime_error(
             "Error: Invalid hubble_h. Expected the dimensionless parameter h "

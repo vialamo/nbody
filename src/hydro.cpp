@@ -502,8 +502,13 @@ double get_timestep(const GasParticleSystem& gas, const Config& config) {
 #pragma omp parallel for reduction(min : min_dt) schedule(static)
     for (size_t i = 0; i < gas.num_particles; ++i) {
         // v_sig_max is cached during compute_hydro_forces
-        if (gas.v_sig_max[i] > MIN_SIGNAL_VELOCITY) {
-            double dt_i = gas.h[i] / gas.v_sig_max[i];
+        const double c_s_i =
+            (gas.rho[i] > 0.0 && gas.pressure[i] > 0.0)
+                ? std::sqrt(config.gamma * gas.pressure[i] / gas.rho[i])
+                : 0.0;
+        const double v_sig = std::max(gas.v_sig_max[i], 2.0 * c_s_i);
+        if (v_sig > MIN_SIGNAL_VELOCITY) {
+            double dt_i = gas.h[i] / v_sig;
             if (dt_i < min_dt) {
                 min_dt = dt_i;
             }

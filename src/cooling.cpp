@@ -280,51 +280,83 @@ double Cooling::solve_cooling_implicit(double u_old, double rho_code, double Z,
                                        double a, double dt, double u_floor,
                                        const Config& config,
                                        int& iterations_taken) const {
+    iterations_taken = 0;
     double du_dt_initial = compute_du_dt(u_old, rho_code, Z, a, config);
-    if (du_dt_initial == 0.0) return u_old;
+    if (du_dt_initial == 0.0) {
+        return std::max(u_old, u_floor);
+    }
 
     double u_low, u_high;
 
     // Negative means cooling, positive means heating
     if (du_dt_initial < 0.0) {
-        // If we are already below the effective floor, stop cooling
         if (u_old <= u_floor) {
-            iterations_taken = 0;
-            return u_old;
+            return u_floor;
         }
 
-        // Cooling: u_new must be less than u_old
-        u_low = u_floor;
+        // Search downward from u_old to isolate the physical root connected
+        // to u_old without jumping across the 10^4 - 10^5 K cooling peak
         u_high = u_old;
+        bool bracket_found = false;
 
-        // Verify the bracket
-        double f_low =
-            u_low - u_old - dt * compute_du_dt(u_low, rho_code, Z, a, config);
+        // Fast local probe near the explicit Euler target when dt << t_cool
+        const double du_exp = -dt * du_dt_initial;  // > 0
+        if (du_exp < 0.2 * u_old) {
+            const double u_probe = std::max(u_floor, u_old - 2.0 * du_exp);
+            const double f_probe =
+                u_probe - u_old -
+                dt * compute_du_dt(u_probe, rho_code, Z, a, config);
+            if (f_probe <= 0.0) {
+                u_low = u_probe;
+                bracket_found = true;
+            } else if (u_probe <= u_floor) {
+                return u_floor;
+            } else {
+                u_high = u_probe;
+            }
+        }
 
-        // If f_low is positive, the root lies below u_floor.
-        // This happens when rapid cooling + a large dt push the target
-        // below the radiation floor. Just clamp to the floor
-        if (f_low >= 0.0) {
-            iterations_taken = 0;
-            return u_floor;
+        // Step downward in ~0.125 dex increments (finer than the cooling peak)
+        // to verify rapid cooling all the way to u_floor or catch the hot root
+        constexpr double STEP_FACTOR = 0.75;
+        while (!bracket_found) {
+            const double u_try = std::max(u_floor, u_high * STEP_FACTOR);
+            const double f_try =
+                u_try - u_old -
+                dt * compute_du_dt(u_try, rho_code, Z, a, config);
+
+            if (f_try <= 0.0) {
+                u_low = u_try;
+                bracket_found = true;
+                break;
+            }
+
+            if (u_try <= u_floor) {
+                // f(u) > 0 across the entire path from u_old down to u_floor:
+                // cooling genuinely depleted thermal energy to the floor
+                return u_floor;
+            }
+
+            u_high = u_try;
         }
     } else {
         // Heating: u_new must be greater than u_old
         u_low = u_old;
-        u_high = u_old * 2.0;
+        u_high = std::max(u_old * 2.0, u_floor);
 
         // Find an upper bracket using standard derivative signs
         while ((u_high - u_old -
                 dt * compute_du_dt(u_high, rho_code, Z, a, config)) < 0.0) {
             u_high *= 2.0;
-            if (u_high > 1e6 * u_old) break;  // Safety escape
+            if (u_high > 1e6 * std::max(u_old, u_floor))
+                break;  // Safety escape
         }
 
         // Explicit fallback if the safety escape triggers
         if ((u_high - u_old -
              dt * compute_du_dt(u_high, rho_code, Z, a, config)) < 0.0) {
             iterations_taken = 1;
-            return u_old + (dt * du_dt_initial);
+            return std::max(u_old + (dt * du_dt_initial), u_floor);
         }
     }
 
@@ -379,12 +411,15 @@ void Cooling::apply_cooling(GasParticleSystem& gas, const Config& config,
                 double local_Z_frac = gas.metal_frac[i];
                 double u_initial = gas.u[i];
                 double dt_particle = gas.ti_step[i] * timebase_to_float;
+                double u_eff_floor = std::max(
+                    u_floor,
+                    Thermodynamics::get_eos_u_code(local_rho, a, config));
 
                 int iters = 0;
                 // Solve cooling implicitly across the full macro-step
                 double u_current = solve_cooling_implicit(
-                    u_initial, local_rho, local_Z_frac, a, dt_particle, u_floor,
-                    config, iters);
+                    u_initial, local_rho, local_Z_frac, a, dt_particle,
+                    u_eff_floor, config, iters);
 
                 if (iters >= Cooling::MAX_ITER) {
                     non_converged_count++;

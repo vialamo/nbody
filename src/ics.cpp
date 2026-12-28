@@ -190,9 +190,10 @@ void initialize_dm(SimState& state, const Config& config,
             static_cast<int>(std::round(config.domain_size.z / L_block));
 
         // Derive actual particle mass from the tiled glass
-        double total_dm_particles =
-            glass.num_particles * n_tiles_x * n_tiles_y * n_tiles_z;
-        double dm_particle_mass = dm_total_mass / total_dm_particles;
+        const double particles_per_base_box =
+            static_cast<double>(glass.num_particles) * sub_tiles * sub_tiles *
+            sub_tiles;
+        double dm_particle_mass = dm_total_mass / particles_per_base_box;
 
         double cell_size = config.domain_size.x / config.mesh_size.x;
 
@@ -307,9 +308,10 @@ void initialize_gas(SimState& state, const Config& config,
         int n_tiles_z =
             static_cast<int>(std::round(config.domain_size.z / L_block));
 
-        double total_gas_particles =
-            glass.num_particles * n_tiles_x * n_tiles_y * n_tiles_z;
-        double gas_particle_mass = gas_total_mass / total_gas_particles;
+        const double particles_per_base_box =
+            static_cast<double>(glass.num_particles) * sub_tiles * sub_tiles *
+            sub_tiles;
+        double gas_particle_mass = gas_total_mass / particles_per_base_box;
 
         // Shift the gas glass by half a spacing relative to DM to avoid
         // overlap
@@ -1017,6 +1019,13 @@ void initialize_evrard_collapse(SimState& state, const Config& config) {
 }
 
 void initialize_zeldovich_pancake(SimState& state, const Config& config) {
+    if (std::abs(config.omega_m - 1.0) > 1e-4 ||
+        std::abs(config.omega_lambda) > 1e-4 || !config.expanding_universe) {
+        throw std::runtime_error(
+            "ZeldovichPancake requires an expanding Einstein-de Sitter "
+            "cosmology (omega_m = 1.0, omega_lambda = 0.0).");
+    }
+
     // Zeldovich Pancake Parameters (Hopkins 2015, Section 4.5.2)
     double a_i = config.a_start;
     double z_i = (1.0 / a_i) - 1.0;  // Initial redshift
@@ -1054,9 +1063,10 @@ void initialize_zeldovich_pancake(SimState& state, const Config& config) {
         int n_tiles_y = static_cast<int>(std::round(Ly / L_block));
         int n_tiles_z = static_cast<int>(std::round(Lz / L_block));
 
-        double total_gas_particles =
-            glass.num_particles * n_tiles_x * n_tiles_y * n_tiles_z;
-        double gas_particle_mass = gas_total_mass / total_gas_particles;
+        const double particles_per_base_box =
+            static_cast<double>(glass.num_particles) * sub_tiles * sub_tiles *
+            sub_tiles;
+        double gas_particle_mass = gas_total_mass / particles_per_base_box;
 
         double spacing = L_block / N_glass;
         double initial_h = 0.5 * spacing * std::cbrt(config.target_neighbors);

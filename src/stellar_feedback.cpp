@@ -446,8 +446,8 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
         }
 
         const double inv_rho_gm1 = 1.0 / std::pow(rho_new, gamma_minus_1);
-        const double p_eos =
-            Thermodynamics::get_eos_pressure_code(rho_new, a, config);
+        const double u_eff_floor = std::max(
+            u_floor, Thermodynamics::get_eos_u_code(rho_new, a, config));
         const double du_sn = d.dE_sn * inv_m_new;
 
         if (d.dm > 0.0) {
@@ -461,11 +461,11 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
             const double vz_new = v0z + d.dp_z * inv_m_new;
 
             double u_new = (m_old * gas.u[j] + e_rel_therm) * inv_m_new;
-            if (u_new < u_floor) {
+            if (u_new < u_eff_floor) {
                 if (!is_sleeping) {
-                    step_floor_injection += (u_floor - u_new) * m_new;
+                    step_floor_injection += (u_eff_floor - u_new) * m_new;
                 }
-                u_new = u_floor;
+                u_new = u_eff_floor;
             }
             u_new += du_sn;
 
@@ -483,7 +483,7 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
 
         const double u_curr = gas.u[j];
         gas.entropy[j] = gamma_minus_1 * u_curr * inv_rho_gm1;
-        gas.pressure[j] = std::max(gamma_minus_1 * rho_new * u_curr, p_eos);
+        gas.pressure[j] = gamma_minus_1 * rho_new * u_curr;
 
         const double c_s_new =
             std::sqrt(config.gamma * gas.pressure[j] / rho_new);
@@ -523,9 +523,9 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 const double svz_new = gas.snap_vel_z[j] + sdp_z * inv_m_new;
 
                 double su_new = (m_old * gas.snap_u[j] + s_e_rel) * inv_m_new;
-                if (su_new < u_floor) {
-                    step_floor_injection += (u_floor - su_new) * m_new;
-                    su_new = u_floor;
+                if (su_new < u_eff_floor) {
+                    step_floor_injection += (u_eff_floor - su_new) * m_new;
+                    su_new = u_eff_floor;
                 }
                 su_new += du_sn;
 

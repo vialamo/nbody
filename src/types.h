@@ -14,7 +14,7 @@ struct Vec3 {
 };
 
 struct Vec3i {
-    int x, y, z;
+    size_t x, y, z;
 };
 
 struct SymMatrix3d {

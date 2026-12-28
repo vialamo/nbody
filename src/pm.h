@@ -19,7 +19,7 @@ class PM {
 
    public:
     struct Grid3D {
-        int nx, ny, nz;
+        size_t nx, ny, nz;
         Eigen::VectorXd data;
 
         Grid3D() : nx(0), ny(0), nz(0) {}
@@ -30,11 +30,11 @@ class PM {
         }
 
         // Access operator (row-major mapping: x varies slowest, z fastest)
-        inline double& operator()(int x, int y, int z) {
+        inline double& operator()(size_t x, size_t y, size_t z) {
             return data[x * ny * nz + y * nz + z];
         }
 
-        inline const double& operator()(int x, int y, int z) const {
+        inline const double& operator()(size_t x, size_t y, size_t z) const {
             return data[x * ny * nz + y * nz + z];
         }
 

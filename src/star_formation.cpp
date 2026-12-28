@@ -36,6 +36,10 @@ size_t StarFormation::apply_star_formation(GasParticleSystem& gas,
         (config.unit_density_cgs * Constants::X_MASS_FRAC) /
         (Constants::M_P_CGS * a3);
     const double three_H_code = 3.0 * H;
+    const double u_sf_max = Thermodynamics::get_internal_energy_from_temp(
+        config.sf_max_temp_k, a, config);
+    const double eos_margin_factor =
+        std::pow(10.0, config.sf_eos_temp_margin_dex);
 
     const uint64_t seed_u64 = static_cast<uint64_t>(config.seed);
     const uint64_t time_key = (gas.ti_global_time != 0)
@@ -66,10 +70,15 @@ size_t StarFormation::apply_star_formation(GasParticleSystem& gas,
             const double nH_cgs = rho_code * rho_to_nH;
             if (nH_cgs < config.sf_density_threshold_cgs) continue;
 
-            // Temperature threshold
-            const double T_k = Thermodynamics::get_temp_from_internal_energy(
-                gas.u[i], a, config);
-            if (T_k > config.sf_max_temp_k) continue;
+            // Thermal threshold: fixed temperature ceiling, or margin above
+            // the local polytrope when the effective EOS is enabled
+            double u_max_allowed = u_sf_max;
+            if (config.use_effective_eos) {
+                const double u_eos =
+                    Thermodynamics::get_eos_u_code(rho_code, a, config);
+                u_max_allowed = std::max(u_sf_max, u_eos * eos_margin_factor);
+            }
+            if (gas.u[i] > u_max_allowed) continue;
 
             // Physical converging flow check (div_r(v_phys) = 3H +
             // div_x(v_code) < 0)

@@ -159,6 +159,8 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
 
             // [domain]
             set_attr_double(config_group, "domain_size", config.domain_size_1d);
+            set_attr_int(config_group, "domain_size_x_factor",
+                         config.domain_size_x_factor);
             set_attr_double(config_group, "domain_size_x",
                             config.domain_size.x);
             set_attr_double(config_group, "domain_size_y",
@@ -274,6 +276,8 @@ void HDF5Writer::save_snapshot(int snapshot_index, int cycle_count,
                             config.sf_efficiency);
             set_attr_bool(config_group, "sf_require_converging_flow",
                           config.sf_require_converging_flow);
+            set_attr_double(config_group, "sf_eos_temp_margin_dex",
+                            config.sf_eos_temp_margin_dex);
             set_attr_bool(config_group, "enable_sn_feedback",
                           config.enable_sn_feedback);
             set_attr_double(config_group, "sn_delay_myr", config.sn_delay_myr);

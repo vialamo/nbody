@@ -80,7 +80,7 @@ class GasParticleSystem : public ParticleBase {
     std::vector<double> snap_u;
     std::vector<double> snap_total_energy;
 
-    double min_h_cap;
+    double min_h_cap = 0.0;
 
     std::vector<uint64_t> id;
 

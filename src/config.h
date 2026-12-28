@@ -133,6 +133,8 @@ struct Config {
     double sf_max_temp_k = 1.5e4;            // Max temperature [K]
     double sf_efficiency = 0.05;             // Efficiency per dynamical time
     bool sf_require_converging_flow = true;  // Require div(v) < 0
+    double sf_eos_temp_margin_dex =
+        0.5;  // Max log10(T / T_eos) when eEOS is active
 
     // Stellar Feedback (Dalla Vecchia & Schaye 2012)
     bool enable_sn_feedback = false;
@@ -176,8 +178,8 @@ struct Config {
     double cell_volume = 0.0, omega_dm = 0.0;
     double cutoff_radius_cells = 0;
     double cutoff_radius = 0.0, cutoff_radius_squared = 0.0;
-    int num_dm_particles = 0;
-    int num_gas_particles = 0;
+    size_t num_dm_particles = 0;
+    size_t num_gas_particles = 0;
     double base_comoving_softening = 0.0;
     double mean_gas_density_code = 0.0;
 

@@ -4,48 +4,7 @@
 #include "gas.h"
 
 namespace Thermodynamics {
-void initialize_primitive_variables(GasParticleSystem& gas,
-                                    const Config& config, double a) {
-    size_t num_active = gas.get_num_active();
-    if (num_active == 0) return;
-
-    const double gamma_minus_1 = config.gamma - 1.0;
-
-    // Calculate the physical internal energy floor
-    const double u_floor =
-        get_internal_energy_from_temp(config.temp_floor_k, a, config);
-
-    double step_floor_heating = 0.0;
-
-#pragma omp parallel for simd reduction(+ : step_floor_heating) schedule(static)
-    for (size_t k = 0; k < num_active; ++k) {
-        size_t i = gas.active_indices[k];
-
-        // Enforce density and metallicity floors/bounds
-        gas.rho[i] = std::max(gas.rho[i], config.density_floor);
-        gas.metal_frac[i] = std::max(0.0, std::min(gas.metal_frac[i], 1.0));
-
-        // Enforce thermodynamic energy floor
-        double u_temp = gas.u[i];
-        if (u_temp < u_floor) {
-            double injected_u = u_floor - u_temp;
-            step_floor_heating += injected_u * gas.mass[i];
-
-            u_temp = u_floor;
-            gas.u[i] = u_temp;
-            gas.total_energy[i] += injected_u;
-        }
-
-        // Sync entropy and pressure to the current valid state
-        gas.entropy[i] =
-            gamma_minus_1 * u_temp / std::pow(gas.rho[i], gamma_minus_1);
-        gas.pressure[i] = gamma_minus_1 * gas.rho[i] * u_temp;
-    }
-
-    gas.budget.floor_injection += step_floor_heating;
-}
-
-double get_eos_pressure_code(double rho_code, double a, const Config& config) {
+double get_eos_u_code(double rho_code, double a, const Config& config) {
     if (!config.use_effective_eos || rho_code <= 0.0) return 0.0;
 
     // Cosmological overdensity check (protects high-z IGM)
@@ -68,14 +27,68 @@ double get_eos_pressure_code(double rho_code, double a, const Config& config) {
     const double T_eos_eff =
         config.eos_temp_k * std::pow(ratio, config.eos_gamma - 1.0);
 
-    // Convert to comoving code pressure
+    // Convert to comoving code specific internal energy:
+    // u_eos = P_eos / ((gamma - 1) * rho)
+    const double gamma_minus_1 = config.gamma - 1.0;
     const double v_unit_sq =
         config.unit_velocity_cgs * config.unit_velocity_cgs;
-    const double p_eos_code =
-        rho_code * (Constants::K_B_CGS * T_eos_eff) /
-        (config.eos_mu * Constants::M_P_CGS * v_unit_sq * a * a);
+    return (Constants::K_B_CGS * T_eos_eff) /
+           (gamma_minus_1 * config.eos_mu * Constants::M_P_CGS * v_unit_sq * a *
+            a);
+}
 
-    return p_eos_code;
+double get_eos_pressure_code(double rho_code, double a, const Config& config) {
+    if (!config.use_effective_eos || rho_code <= 0.0) return 0.0;
+    return (config.gamma - 1.0) * rho_code *
+           get_eos_u_code(rho_code, a, config);
+}
+
+double get_effective_u_floor(double rho_code, double a, const Config& config) {
+    return std::max(get_u_floor(a, config),
+                    get_eos_u_code(rho_code, a, config));
+}
+
+void initialize_primitive_variables(GasParticleSystem& gas,
+                                    const Config& config, double a) {
+    size_t num_active = gas.get_num_active();
+    if (num_active == 0) return;
+
+    const double gamma_minus_1 = config.gamma - 1.0;
+
+    // Calculate the physical internal energy floor
+    const double u_floor = get_u_floor(a, config);
+
+    double step_floor_heating = 0.0;
+
+#pragma omp parallel for simd reduction(+ : step_floor_heating) schedule(static)
+    for (size_t k = 0; k < num_active; ++k) {
+        size_t i = gas.active_indices[k];
+
+        // Enforce density and metallicity floors/bounds
+        gas.rho[i] = std::max(gas.rho[i], config.density_floor);
+        gas.metal_frac[i] = std::max(0.0, std::min(gas.metal_frac[i], 1.0));
+
+        const double u_eff_floor =
+            std::max(u_floor, get_eos_u_code(gas.rho[i], a, config));
+
+        // Enforce thermodynamic energy floor
+        double u_temp = gas.u[i];
+        if (u_temp < u_eff_floor) {
+            double injected_u = u_eff_floor - u_temp;
+            step_floor_heating += injected_u * gas.mass[i];
+
+            u_temp = u_eff_floor;
+            gas.u[i] = u_temp;
+            gas.total_energy[i] += injected_u;
+        }
+
+        // Sync entropy and pressure to the current valid state
+        gas.entropy[i] =
+            gamma_minus_1 * u_temp / std::pow(gas.rho[i], gamma_minus_1);
+        gas.pressure[i] = gamma_minus_1 * gas.rho[i] * u_temp;
+    }
+
+    gas.budget.floor_injection += step_floor_heating;
 }
 
 void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
@@ -124,7 +137,9 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
                         gamma_minus_1;
 
         // Enforce the thermodynamic floor on the predicted state
-        if (u_pred < u_floor) u_pred = u_floor;
+        const double u_eff_floor =
+            std::max(u_floor, get_eos_u_code(gas.rho[i], a, config));
+        if (u_pred < u_eff_floor) u_pred = u_eff_floor;
 
         gas.pressure_pred[i] = gamma_minus_1 * gas.rho[i] * u_pred;
         double p_eos =
@@ -216,20 +231,17 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
     }
 
     // Apply Thermodynamic Floor
-    double u_floor =
-        get_internal_energy_from_temp(config.temp_floor_k, a, config);
-    if (gas.u[i] < u_floor) {
-        double injected = u_floor - gas.u[i];
+    const double u_eff_floor = get_effective_u_floor(rho, a, config);
+    if (gas.u[i] < u_eff_floor) {
+        double injected = u_eff_floor - gas.u[i];
         work.injected_energy = injected * m;
-        gas.u[i] = u_floor;
+        gas.u[i] = u_eff_floor;
         gas.total_energy[i] += injected;
     }
 
     // Finalize Entropy and Pressure to match internal energy
     gas.entropy[i] = gamma_minus_1 * gas.u[i] / std::pow(rho, gamma_minus_1);
     gas.pressure[i] = gamma_minus_1 * rho * gas.u[i];
-    double p_eos = Thermodynamics::get_eos_pressure_code(gas.rho[i], a, config);
-    gas.pressure[i] = std::max(gas.pressure[i], p_eos);
 }
 
 }  // namespace Thermodynamics
