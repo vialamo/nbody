@@ -89,56 +89,81 @@ inline double compute_velocity_alpha(double vi, double vj, double dv_raw,
 
 Eigen::Vector3d compute_face_area_vector(
     const ParticleState& p_i, bool ill_conditioned_i, const ParticleState& p_j,
-    bool ill_conditioned_j, const Eigen::Matrix3d& B_matrix_i,
-    const Eigen::Matrix3d& B_matrix_j, double r, const Eigen::Vector3d& dx_vec,
+    bool ill_conditioned_j, const SymMatrix3d& B_matrix_i,
+    const SymMatrix3d& B_matrix_j, double r, const Eigen::Vector3d& dx_vec,
     bool& used_sph_fallback) {
     used_sph_fallback = false;
 
-    double V_i = p_i.mass / p_i.rho;
-    double V_j = p_j.mass / p_j.rho;
+    const double V_i = p_i.mass / p_i.rho;
+    const double V_j = p_j.mass / p_j.rho;
 
-    double W_i, W_j;
+    double W_i = 0.0, W_j = 0.0;
     Kernels::cubic_spline_value(r, p_i.h, W_i);
     Kernels::cubic_spline_value(r, p_j.h, W_j);
 
-#ifdef USE_GEOMETRIC_MATRIX
-    Eigen::Vector3d Area_vec = (V_j * W_i * (B_matrix_i * dx_vec)) +
-                               (V_i * W_j * (B_matrix_j * dx_vec));
-#else
-    Eigen::Vector3d Area_vec = (V_i * V_j * W_i * (B_matrix_i * dx_vec)) +
-                               (V_i * V_j * W_j * (B_matrix_j * dx_vec));
-#endif
+    const double V_ij = V_i * V_j;
+    const double c_i = V_ij * W_i;
+    const double c_j = V_ij * W_j;
 
+    Eigen::Vector3d Area_vec;
+    if (W_i > 0.0 && W_j > 0.0) {
+        Area_vec =
+            SymMatrix3d::linear_combination(c_i, B_matrix_i, c_j, B_matrix_j) *
+            dx_vec;
+    } else if (W_i > 0.0) {
+        Area_vec = c_i * (B_matrix_i * dx_vec);
+    } else if (W_j > 0.0) {
+        Area_vec = c_j * (B_matrix_j * dx_vec);
+    } else {
+        Area_vec = Eigen::Vector3d::Zero();
+    }
+
+#ifdef USE_DUAL_METRIC_MFM
+    (void)ill_conditioned_i;
+    (void)ill_conditioned_j;
+    return Area_vec;
+#else
     double facenormal_dot_dp = Area_vec.dot(dx_vec);
 
     if (facenormal_dot_dp < 0.0 || ill_conditioned_i || ill_conditioned_j) {
         used_sph_fallback = true;
+        const double inv_omega_i = (p_i.omega > 0.0) ? (1.0 / p_i.omega) : 1.0;
+        const double inv_omega_j = (p_j.omega > 0.0) ? (1.0 / p_j.omega) : 1.0;
         double dW_dr_i = Kernels::cubic_spline_gradient(r, p_i.h);
         double dW_dr_j = Kernels::cubic_spline_gradient(r, p_j.h);
-        double face_area_mag = -(V_i * V_i * dW_dr_i + V_j * V_j * dW_dr_j) / r;
+        double face_area_mag = -(V_i * V_i * inv_omega_i * dW_dr_i +
+                                 V_j * V_j * inv_omega_j * dW_dr_j) /
+                               r;
         return face_area_mag * dx_vec;
     }
 
     return Area_vec;
+#endif
 }
 
 }  // end anonymous namespace
 
 ParticleGradients compute_single_particle_gradients(
     size_t i, const NeighborInfo* neighbors, size_t num_neighbors,
-    const FluidStateArrays& data, const Eigen::Matrix3d& B,
-    bool ill_conditioned, const Config& config) {
-    const double max_condition_number = config.max_condition_number;
-
+    const FluidStateArrays& data, const SymMatrix3d& B, bool ill_conditioned,
+    const Config& config) {
     ParticleGradients out;
     out.grad_rho = Eigen::Vector3d::Zero();
     out.grad_p = Eigen::Vector3d::Zero();
     out.grad_vx = Eigen::Vector3d::Zero();
     out.grad_vy = Eigen::Vector3d::Zero();
     out.grad_vz = Eigen::Vector3d::Zero();
+
+#ifdef USE_DUAL_METRIC_MFM
+    (void)ill_conditioned;
+    out.ill_conditioned = false;
+#else
+    const double max_condition_number = config.max_condition_number;
     out.ill_conditioned = ill_conditioned;
 
-    if (!ill_conditioned) {
+    if (!ill_conditioned)
+#endif
+    {
         Eigen::Vector3d sum_rho = Eigen::Vector3d::Zero();
         Eigen::Vector3d sum_p = Eigen::Vector3d::Zero();
         Eigen::Vector3d sum_vx = Eigen::Vector3d::Zero();
@@ -169,11 +194,7 @@ ParticleGradients compute_single_particle_gradients(
             Eigen::Vector3d dx_vec(neighbors[n].dx, neighbors[n].dy,
                                    neighbors[n].dz);
             double V_j = data.mass[j] / data.rho[j];
-#ifdef USE_GEOMETRIC_MATRIX
-            double weight = W;
-#else
             double weight = W * V_j;
-#endif
 
             sum_rho += (data.rho[j] - data.rho[i]) * dx_vec * weight;
             sum_p += (data.pressure[j] - data.pressure[i]) * dx_vec * weight;
@@ -195,11 +216,7 @@ ParticleGradients compute_single_particle_gradients(
         for (size_t n = 0; n < num_neighbors; ++n) {
             int j = neighbors[n].index;
 
-#ifdef USE_MIDPOINT_QUADRATURE
-            double fraction_i = 0.5;
-#else
             double fraction_i = data.h[i] / (data.h[i] + data.h[j]);
-#endif
             Eigen::Vector3d dx_face_i =
                 fraction_i * Eigen::Vector3d(neighbors[n].dx, neighbors[n].dy,
                                              neighbors[n].dz);
@@ -220,13 +237,23 @@ ParticleGradients compute_single_particle_gradients(
             phi_mid_max_v = std::max(phi_mid_max_v, d_mid_v.norm());
         }
 
+#ifdef USE_DUAL_METRIC_MFM
+        const double q_i = (data.stencil_quality != nullptr)
+                               ? std::clamp(data.stencil_quality[i], 0.0, 1.0)
+                               : 1.0;
+        const double beta = config.gradient_limiter_beta_min +
+                            q_i * (config.gradient_limiter_beta_max -
+                                   config.gradient_limiter_beta_min);
+#else
         double beta = config.gradient_limiter_beta_max;
         if (data.cond_num[i] > 0.0) {
-            beta = std::max(
-                config.gradient_limiter_beta_min,
-                config.gradient_limiter_beta_max *
-                    std::min(1.0, max_condition_number / data.cond_num[i]));
+            const double cond_onset =
+                std::min(10.0, 0.2 * max_condition_number);
+            beta = std::max(config.gradient_limiter_beta_min,
+                            config.gradient_limiter_beta_max *
+                                std::min(1.0, cond_onset / data.cond_num[i]));
         }
+#endif
 
         out.grad_rho *= compute_gradient_alpha(
             d_rho_max, d_rho_min, phi_mid_max_rho, phi_mid_min_rho, beta);
@@ -239,17 +266,19 @@ ParticleGradients compute_single_particle_gradients(
         out.grad_vx *= alpha_v;
         out.grad_vy *= alpha_v;
         out.grad_vz *= alpha_v;
-
-    } else {
+    }
+#ifndef USE_DUAL_METRIC_MFM
+    else {
         // Hydro faces still use zeroth-order states via used_sph_fallback,
         // but we compute a safe SPH kernel gradient so downstream consumers
         // (StarFormation div_v check, metal diffusion, HDF5 grad_p) do not
-        // spuriously see zero gradients in dense min_h_cap-clamped cores
+        // spuriously see zero gradients
         const double inv_omega_i =
             (data.omega != nullptr && data.omega[i] > 0.0)
                 ? (1.0 / data.omega[i])
                 : 1.0;
         const double V_i = data.mass[i] / data.rho[i];
+        const double coeff_i = -V_i * inv_omega_i;
 
         for (size_t n = 0; n < num_neighbors; ++n) {
             const double r = neighbors[n].r;
@@ -257,24 +286,21 @@ ParticleGradients compute_single_particle_gradients(
 
             const int j = neighbors[n].index;
             const double dW_dr = Kernels::cubic_spline_gradient(r, data.h[i]);
-            const double V_j = data.mass[j] / data.rho[j];
             const Eigen::Vector3d dx_vec(neighbors[n].dx, neighbors[n].dy,
                                          neighbors[n].dz);
 
-            // Neighbor-volume weight for scalar fields; variational V_i weight
-            // for velocity so isotropic 3D infall / Hubble flow is exact
-            const Eigen::Vector3d grad_W_scalar =
-                (-V_j * inv_omega_i * dW_dr / r) * dx_vec;
-            const Eigen::Vector3d grad_W_vel =
-                (-V_i * inv_omega_i * dW_dr / r) * dx_vec;
+            // Number-density SPH weight V_i / Omega_i (mass-free since
+            // V_i = 1 / n_i), keeping div(v) exact in 3D Hubble flow
+            const Eigen::Vector3d grad_W = (coeff_i * dW_dr / r) * dx_vec;
 
-            out.grad_rho += (data.rho[j] - data.rho[i]) * grad_W_scalar;
-            out.grad_p += (data.pressure[j] - data.pressure[i]) * grad_W_scalar;
-            out.grad_vx += (data.vel_x[j] - data.vel_x[i]) * grad_W_vel;
-            out.grad_vy += (data.vel_y[j] - data.vel_y[i]) * grad_W_vel;
-            out.grad_vz += (data.vel_z[j] - data.vel_z[i]) * grad_W_vel;
+            out.grad_rho += (data.rho[j] - data.rho[i]) * grad_W;
+            out.grad_p += (data.pressure[j] - data.pressure[i]) * grad_W;
+            out.grad_vx += (data.vel_x[j] - data.vel_x[i]) * grad_W;
+            out.grad_vy += (data.vel_y[j] - data.vel_y[i]) * grad_W;
+            out.grad_vz += (data.vel_z[j] - data.vel_z[i]) * grad_W;
         }
     }
+#endif
 
     return out;
 }
@@ -282,7 +308,7 @@ ParticleGradients compute_single_particle_gradients(
 ReconstructedFace compute_face_reconstruction(
     const ParticleState& p_i, const ParticleGradients& grad_i,
     const ParticleState& p_j, const ParticleGradients& grad_j,
-    const Eigen::Matrix3d& B_matrix_i, const Eigen::Matrix3d& B_matrix_j,
+    const SymMatrix3d& B_matrix_i, const SymMatrix3d& B_matrix_j,
     const Eigen::Vector3d& dx_vec, double r2, const Config& config,
     double pressure_floor) {
     const double density_floor = config.density_floor;
@@ -295,13 +321,13 @@ ReconstructedFace compute_face_reconstruction(
         p_i, grad_i.ill_conditioned, p_j, grad_j.ill_conditioned, B_matrix_i,
         B_matrix_j, face.r, dx_vec, face.used_sph_fallback);
 
-    // Minimum face area magnitude before the face is discarded as degenerate
-    constexpr double MIN_FACE_AREA_EPSILON = 1e-20;
-    double A_mag = face.area_vec.norm();
-    if (A_mag < MIN_FACE_AREA_EPSILON) return face;
+    const double area_floor = 1e-20 * (p_i.h * p_i.h + p_j.h * p_j.h);
+    const double A_mag = face.area_vec.norm();
+    if (!(A_mag >= area_floor)) return face;
 
     face.n = face.area_vec / A_mag;
 
+#ifndef USE_DUAL_METRIC_MFM
     // Zeroth order
     if (face.used_sph_fallback) {
         face.rho_L = std::max(p_i.rho, density_floor);
@@ -316,12 +342,9 @@ ReconstructedFace compute_face_reconstruction(
         face.is_valid = true;
         return face;
     }
-
-#ifdef USE_MIDPOINT_QUADRATURE
-    double fraction_i = 0.5;
-#else
-    double fraction_i = p_i.h / (p_i.h + p_j.h);
 #endif
+
+    double fraction_i = p_i.h / (p_i.h + p_j.h);
     double fraction_j = 1.0 - fraction_i;
 
     Eigen::Vector3d dx_face_i = fraction_i * dx_vec;

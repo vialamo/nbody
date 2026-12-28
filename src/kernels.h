@@ -11,6 +11,16 @@
 
 namespace Kernels {
 
+#ifdef USE_DUAL_METRIC_MFM
+
+// Dimensionless 1D variance <dx^2> / h^2 of the 3D cubic spline on [0, h]
+// ie mean squared spread along one axis for the 3D cubic spline on [0, h]:
+//   <dx^2> = (1/3) * <r^2>
+//          = (1/3) * integral[0,h]{ r^2 * W(r, h) * (4 * pi * r^2 dr)}
+//          = (3 / 40) * h^2 = 0.075 * h^2
+constexpr double CUBIC_SPLINE_AXIS_VARIANCE = 3.0 / 40.0;  // 0.075
+#endif
+
 // --------------------------------------------------------------------------------
 // Cubic Spline Kernel (Monaghan 1992)
 // Support radius is 1h. Returns W (value) and dWdh

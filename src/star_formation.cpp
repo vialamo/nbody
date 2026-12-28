@@ -133,6 +133,10 @@ size_t StarFormation::apply_star_formation(GasParticleSystem& gas,
         stars.budget.sf_ke_transfer += step_ke_transfer;
 
         gas.remove_particles(to_remove);
+
+        if (config.individual_particle_timesteps && gas.num_particles > 0) {
+            gas.build_lbvh(config);
+        }
     }
 
     return to_remove.size();

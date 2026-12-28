@@ -91,17 +91,31 @@ inline void update_signal_velocities(const Reconstruction::ParticleState& p_i,
 void compute_gradients(GasParticleSystem& gas, const Config& config) {
     if (gas.num_particles == 0) return;
     const Vec3& domain_size = config.domain_size;
+#ifndef USE_DUAL_METRIC_MFM
     const double max_condition_number = config.max_condition_number;
+#endif
     size_t step_ill_conditioned = 0;
 
     size_t num_active = gas.get_num_active();
     if (num_active == 0) return;
 
-    Reconstruction::FluidStateArrays system_data{
-        gas.pos_x.data(),      gas.pos_y.data(),      gas.pos_z.data(),
-        gas.vel_x_pred.data(), gas.vel_y_pred.data(), gas.vel_z_pred.data(),
-        gas.mass.data(),       gas.rho.data(),        gas.pressure_pred.data(),
-        gas.h.data(),          gas.cond_num.data(),   gas.omega.data()};
+    Reconstruction::FluidStateArrays system_data{gas.pos_x.data(),
+                                                 gas.pos_y.data(),
+                                                 gas.pos_z.data(),
+                                                 gas.vel_x_pred.data(),
+                                                 gas.vel_y_pred.data(),
+                                                 gas.vel_z_pred.data(),
+                                                 gas.mass.data(),
+                                                 gas.rho.data(),
+                                                 gas.pressure_pred.data(),
+                                                 gas.h.data(),
+                                                 gas.cond_num.data(),
+                                                 gas.omega.data()
+#ifdef USE_DUAL_METRIC_MFM
+                                                     ,
+                                                 gas.stencil_quality.data()
+#endif
+    };
 
 #pragma omp parallel reduction(+ : step_ill_conditioned)
     {
@@ -141,8 +155,13 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
 
             gas.max_rel_ke[i] = local_max_rel_ke;
 
-            bool ill_conditioned = (gas.cond_num[i] < 0.0 ||
-                                    gas.cond_num[i] > max_condition_number);
+#ifdef USE_DUAL_METRIC_MFM
+            const bool ill_conditioned = false;
+#else
+            const bool ill_conditioned =
+                (gas.cond_num[i] < 0.0 ||
+                 gas.cond_num[i] > max_condition_number);
+#endif
 
             Reconstruction::ParticleGradients grads =
                 Reconstruction::compute_single_particle_gradients(
@@ -158,21 +177,20 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
 
             if (config.enable_metal_diffusion && !ill_conditioned &&
                 gas.rho[i] > config.density_floor) {
-                const double div_v =
-                    grads.grad_vx.x() + grads.grad_vy.y() + grads.grad_vz.z();
-                const double s_xx = grads.grad_vx.x() - div_v / 3.0;
-                const double s_yy = grads.grad_vy.y() - div_v / 3.0;
-                const double s_zz = grads.grad_vz.z() - div_v / 3.0;
-                const double s_xy =
-                    0.5 * (grads.grad_vx.y() + grads.grad_vy.x());
-                const double s_xz =
-                    0.5 * (grads.grad_vx.z() + grads.grad_vz.x());
-                const double s_yz =
-                    0.5 * (grads.grad_vy.z() + grads.grad_vz.y());
+                const double third_div_v =
+                    (grads.grad_vx.x() + grads.grad_vy.y() +
+                     grads.grad_vz.z()) /
+                    3.0;
+                const SymMatrix3d shear{
+                    grads.grad_vx.x() - third_div_v,
+                    grads.grad_vy.y() - third_div_v,
+                    grads.grad_vz.z() - third_div_v,
+                    0.5 * (grads.grad_vx.y() + grads.grad_vy.x()),
+                    0.5 * (grads.grad_vx.z() + grads.grad_vz.x()),
+                    0.5 * (grads.grad_vy.z() + grads.grad_vz.y())};
 
-                const double s_norm = std::sqrt(
-                    2.0 * (s_xx * s_xx + s_yy * s_yy + s_zz * s_zz +
-                           2.0 * (s_xy * s_xy + s_xz * s_xz + s_yz * s_yz)));
+                const double s_norm =
+                    std::sqrt(2.0 * shear.frobenius_norm_sq());
                 const double h_tilde_sq =
                     std::pow(gas.mass[i] / gas.rho[i], 2.0 / 3.0);
 
@@ -190,11 +208,13 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
     gas.diag.ill_conditioned += step_ill_conditioned;
 }
 
-// Solve the Riemann problem between neighbors and update hydro_acc and du_dt
+// Solve the Riemann problem between neighbors and update hydro_acc
 void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
     if (gas.num_particles == 0) return;
     const Vec3& domain_size = config.domain_size;
+#ifndef USE_DUAL_METRIC_MFM
     const double max_condition_number = config.max_condition_number;
+#endif
 
     size_t num_active = gas.get_num_active();
     if (num_active == 0) return;
@@ -205,8 +225,6 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
         gas.hydro_acc_x[i] = 0.0;
         gas.hydro_acc_y[i] = 0.0;
         gas.hydro_acc_z[i] = 0.0;
-        gas.du_dt[i] = 0.0;
-        gas.de_dt[i] = 0.0;
         gas.v_sig_max[i] = 0.0;
     }
 
@@ -225,6 +243,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
         p_i.mass = gas.mass[i];
         p_i.rho = gas.rho[i];
         p_i.h = gas.h[i];
+        p_i.omega = gas.omega[i];
         p_i.vel = Eigen::Vector3d(gas.vel_x_pred[i], gas.vel_y_pred[i],
                                   gas.vel_z_pred[i]);
         p_i.pressure = gas.pressure_pred[i];
@@ -236,8 +255,12 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
         grad_i.grad_vx = gas.grad_vx[i];
         grad_i.grad_vy = gas.grad_vy[i];
         grad_i.grad_vz = gas.grad_vz[i];
+#ifdef USE_DUAL_METRIC_MFM
+        grad_i.ill_conditioned = false;
+#else
         grad_i.ill_conditioned =
             (gas.cond_num[i] < 0.0 || gas.cond_num[i] > max_condition_number);
+#endif
 
         double search_sq = p_i.h * p_i.h;
         LBVH::traverse(
@@ -261,6 +284,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     p_j.mass = gas.mass[j];
                     p_j.rho = gas.rho[j];
                     p_j.h = gas.h[j];
+                    p_j.omega = gas.omega[j];
                     p_j.vel =
                         Eigen::Vector3d(gas.vel_x_pred[j], gas.vel_y_pred[j],
                                         gas.vel_z_pred[j]);
@@ -272,16 +296,25 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     grad_j.grad_vx = gas.grad_vx[j];
                     grad_j.grad_vy = gas.grad_vy[j];
                     grad_j.grad_vz = gas.grad_vz[j];
+#ifdef USE_DUAL_METRIC_MFM
+                    grad_j.ill_conditioned = false;
+
+                    Reconstruction::ReconstructedFace face =
+                        compute_face_reconstruction(
+                            p_i, grad_i, p_j, grad_j, gas.B_face_matrix[i],
+                            gas.B_face_matrix[j], Eigen::Vector3d(dx, dy, dz),
+                            r2, config, pressure_floor);
+#else
                     grad_j.ill_conditioned =
                         (gas.cond_num[j] < 0.0 ||
                          gas.cond_num[j] > max_condition_number);
 
-                    // Solver pipeline
                     Reconstruction::ReconstructedFace face =
                         compute_face_reconstruction(
                             p_i, grad_i, p_j, grad_j, gas.B_matrix[i],
                             gas.B_matrix[j], Eigen::Vector3d(dx, dy, dz), r2,
                             config, pressure_floor);
+#endif
 
                     if (!face.is_valid) return;
                     if (face.used_sph_fallback) step_sph_fallbacks++;
@@ -294,11 +327,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     face.p_L = std::max(face.p_L, p_eos_L);
                     face.p_R = std::max(face.p_R, p_eos_R);
 
-#ifdef USE_MIDPOINT_QUADRATURE
-                    double fraction_i = 0.5;
-#else
                     double fraction_i = p_i.h / (p_i.h + p_j.h);
-#endif
                     Eigen::Vector3d v_frame =
                         p_i.vel + fraction_i * (p_j.vel - p_i.vel);
 
@@ -361,10 +390,23 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     double du_dt_j = work_j / p_j.mass;
                     double de_dt_j = Rate_energy / p_j.mass;
 
-                    // Determine the interaction timestep (minimum of both)
-                    double dt_i = gas.ti_step[i] * config.timebase_to_float;
-                    double dt_j = gas.ti_step[j] * config.timebase_to_float;
-                    double dt_int = std::min(dt_i, dt_j);
+                    // Determine the interaction timestep
+                    const uint64_t ti_start_i =
+                        (gas.ti_end[i] >= gas.ti_step[i])
+                            ? (gas.ti_end[i] - gas.ti_step[i])
+                            : 0ULL;
+                    const uint64_t ti_start_j =
+                        (gas.ti_end[j] >= gas.ti_step[j])
+                            ? (gas.ti_end[j] - gas.ti_step[j])
+                            : 0ULL;
+                    const uint64_t ti_last_pair =
+                        std::max(ti_start_i, ti_start_j);
+                    const uint64_t ti_int =
+                        (gas.ti_global_time > ti_last_pair)
+                            ? (gas.ti_global_time - ti_last_pair)
+                            : 0ULL;
+                    const double dt_int =
+                        static_cast<double>(ti_int) * config.timebase_to_float;
 
                     if (config.enable_metal_diffusion) {
                         const double D_i = gas.diff_coeff[i];
@@ -407,7 +449,7 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
 #pragma omp atomic
                     gas.hydro_de[i] += de_dt_i * dt_int;
 
-                // Populate IMPULSES for particle j (Active or Inactive)
+                // Populate impulses for particle j (Active or Inactive)
 #pragma omp atomic
                     gas.hydro_dv_x[j] += (Force_mom.x() / p_j.mass) * dt_int;
 #pragma omp atomic
@@ -426,10 +468,6 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                     gas.hydro_acc_y[i] -= Force_mom.y() / p_i.mass;
 #pragma omp atomic
                     gas.hydro_acc_z[i] -= Force_mom.z() / p_i.mass;
-#pragma omp atomic
-                    gas.du_dt[i] += du_dt_i;
-#pragma omp atomic
-                    gas.de_dt[i] += de_dt_i;
 
                     // Apply the reverse flux to j if j is also active
                     if (gas.is_active[j]) {
@@ -439,10 +477,6 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
                         gas.hydro_acc_y[j] += Force_mom.y() / p_j.mass;
 #pragma omp atomic
                         gas.hydro_acc_z[j] += Force_mom.z() / p_j.mass;
-#pragma omp atomic
-                        gas.du_dt[j] += du_dt_j;
-#pragma omp atomic
-                        gas.de_dt[j] += de_dt_j;
                     }
                 }
             });
@@ -451,8 +485,9 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
     gas.diag.riemann_failed += riemann_failed_cases;
 }
 
-void step(GasParticleSystem& gas, const Config& config, double a) {
-    Thermodynamics::predict_primitive_variables(gas, config, a);
+void step(GasParticleSystem& gas, const Config& config, double a,
+          uint64_t ti_dt) {
+    Thermodynamics::predict_primitive_variables(gas, config, a, ti_dt);
     compute_gradients(gas, config);
     compute_forces(gas, config, a);
 }

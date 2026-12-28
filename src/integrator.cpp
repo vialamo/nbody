@@ -2,6 +2,8 @@
 
 #include <omp.h>
 
+#include <cmath>
+
 #include "config.h"
 #include "cooling.h"
 #include "cosmology.h"
@@ -265,7 +267,6 @@ void enforce_boundary_conditions(SimState& state, const Config& config) {
                 gas.hydro_acc_x[i] = 0.0;
                 gas.hydro_acc_y[i] = 0.0;
                 gas.hydro_acc_z[i] = 0.0;
-                gas.du_dt[i] = 0.0;
                 gas.hydro_dv_x[i] = 0.0;
                 gas.hydro_dv_y[i] = 0.0;
                 gas.hydro_dv_z[i] = 0.0;
@@ -277,26 +278,102 @@ void enforce_boundary_conditions(SimState& state, const Config& config) {
 }
 }  // namespace
 
-void Integrator::kick_wakeup_catchup(GasParticleSystem& gas, size_t i,
-                                     double t_start, double dt_actual, double a,
-                                     const Config& config) {
-    // Kinematic update using continuous rates computed before sleep
-    gas.vel_x[i] += (gas.acc_x[i] + gas.hydro_acc_x[i]) * dt_actual;
-    gas.vel_y[i] += (gas.acc_y[i] + gas.hydro_acc_y[i]) * dt_actual;
-    gas.vel_z[i] += (gas.acc_z[i] + gas.hydro_acc_z[i]) * dt_actual;
+KickWork Integrator::compute_kick1_work_from_snap(GasParticleSystem& gas,
+                                                  size_t i, double a_curr,
+                                                  const Config& config) {
+    const uint64_t ti_step_old = gas.ti_step[i];
+    if (ti_step_old == 0) return {};
 
-    // Apply Hubble Drag
+    const uint64_t ti_start =
+        (gas.ti_end[i] >= ti_step_old) ? (gas.ti_end[i] - ti_step_old) : 0ULL;
+
+    // Preserve live fields so this helper is non-destructive
+    const double cur_vx = gas.vel_x[i];
+    const double cur_vy = gas.vel_y[i];
+    const double cur_vz = gas.vel_z[i];
+    const double cur_u = gas.u[i];
+    const double cur_te = gas.total_energy[i];
+    const double cur_ent = gas.entropy[i];
+    const double cur_p = gas.pressure[i];
+
+    gas.vel_x[i] = gas.snap_vel_x[i];
+    gas.vel_y[i] = gas.snap_vel_y[i];
+    gas.vel_z[i] = gas.snap_vel_z[i];
+    gas.u[i] = gas.snap_u[i];
+    gas.total_energy[i] = gas.snap_total_energy[i];
+    const double gm1 = config.gamma - 1.0;
+    gas.entropy[i] = (gas.rho[i] > 0.0)
+                         ? (gm1 * gas.snap_u[i] / std::pow(gas.rho[i], gm1))
+                         : 0.0;
+
+    const double tb = config.timebase_to_float;
+    const double t0 = static_cast<double>(ti_start) * tb;
+    const double half_dt = 0.5 * static_cast<double>(ti_step_old) * tb;
+    const double t1 = t0 + half_dt;
+
+    // Reconstruct scale factor at ti_start (v_code = dx/dt scales as a^-2)
+    double a_start = a_curr;
+    if (config.expanding_universe && gas.ti_global_time > ti_start) {
+        const double t_curr = static_cast<double>(gas.ti_global_time) * tb;
+        double drag_to_curr = 1.0;
+        double dummy_exp = 0.0;
+        Cosmology::compute_step_factors(t0, t_curr, config, drag_to_curr,
+                                        dummy_exp);
+        if (drag_to_curr > 0.0) {
+            a_start = a_curr * std::sqrt(drag_to_curr);
+        }
+    }
+
     double drag_factor = 1.0;
     double expansion_factor = 0.0;
-    Cosmology::compute_step_factors(t_start, t_start + dt_actual, config,
-                                    drag_factor, expansion_factor);
+    Cosmology::compute_step_factors(t0, t1, config, drag_factor,
+                                    expansion_factor);
 
-    gas.vel_x[i] *= drag_factor;
-    gas.vel_y[i] *= drag_factor;
-    gas.vel_z[i] *= drag_factor;
+    KickWork work{};
+    auto kin = apply_velocity_kicks(gas, i, half_dt, drag_factor, true);
+    work.grav_work = kin.grav_work;
 
-    Thermodynamics::kick_wakeup_catchup(gas, i, a, dt_actual, expansion_factor,
-                                        config);
+    Thermodynamics::kick_particle_thermodynamics(
+        gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
+        expansion_factor, a_start, config, true, work);
+
+    gas.vel_x[i] = cur_vx;
+    gas.vel_y[i] = cur_vy;
+    gas.vel_z[i] = cur_vz;
+    gas.u[i] = cur_u;
+    gas.total_energy[i] = cur_te;
+    gas.entropy[i] = cur_ent;
+    gas.pressure[i] = cur_p;
+
+    return work;
+}
+
+void Integrator::reapply_wakeup_kick1(GasParticleSystem& gas, size_t i,
+                                      uint64_t ti_start, uint64_t ti_step_new,
+                                      double a, const Config& config) {
+    const double tb = config.timebase_to_float;
+    const double t0 = static_cast<double>(ti_start) * tb;
+    const double half_dt = 0.5 * static_cast<double>(ti_step_new) * tb;
+    const double t1 = t0 + half_dt;
+
+    double drag_factor = 1.0;
+    double expansion_factor = 0.0;
+    Cosmology::compute_step_factors(t0, t1, config, drag_factor,
+                                    expansion_factor);
+
+    KickWork work;
+    auto kin = apply_velocity_kicks(gas, i, half_dt, drag_factor, true);
+    work.grav_work = kin.grav_work;
+
+    Thermodynamics::kick_particle_thermodynamics(
+        gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
+        expansion_factor, a, config, true, work);
+
+    gas.budget.gravitational_work += work.grav_work;
+    gas.budget.expansion_work += work.exp_work;
+    gas.budget.def_switch += work.def_energy;
+    gas.budget.entropy_switch += work.entropy_energy;
+    gas.budget.floor_injection += work.injected_energy;
 }
 
 void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
@@ -335,8 +412,6 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
                 gas.snap_vel_z[i] = gas.vel_z[i];
                 gas.snap_u[i] = gas.u[i];
                 gas.snap_total_energy[i] = gas.total_energy[i];
-                gas.snap_pressure[i] = gas.pressure[i];
-                gas.snap_entropy[i] = gas.entropy[i];
             }
 
             if (gas.ti_step[i] != cached_step || ti_start != cached_start) {
@@ -348,14 +423,14 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
             const double drag_factor = cached_drag;
             const double expansion_factor = cached_exp;
 
-            Integrator::KickWork work;
+            KickWork work;
 
-            // Kinematics (In-place velocity updates & mechanical work)
+            // Kinematics (velocity updates & mechanical work)
             auto kin =
                 apply_velocity_kicks(gas, i, half_dt, drag_factor, is_kick1);
             work.grav_work = kin.grav_work;
 
-            // Thermodynamic Update (In-place integration & arbitration)
+            // Thermodynamic Update (integration & arbitration)
             Thermodynamics::kick_particle_thermodynamics(
                 gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
                 expansion_factor, a, config, is_kick1, work);
@@ -386,7 +461,8 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
 }
 
 void Integrator::compute_forces(SimState& state, const Config& config,
-                                Diagnostics& diag, bool force_pm) {
+                                Diagnostics& diag, uint64_t ti_dt,
+                                bool force_pm) {
     // Update softening
     state.gravity.update_softening(state.scale_factor, config);
 
@@ -400,7 +476,7 @@ void Integrator::compute_forces(SimState& state, const Config& config,
         (!config.use_pm && state.dm.get_num_active() == state.dm.num_particles);
 
     // Build gas LBVH every step.
-    // periodically Morton-sort DM & stars for cache locality
+    // Periodically sort DM and stars for cache locality
     {
         ScopedTimer timer(diag, TimerRegion::Tree);
         if (force_pm ||
@@ -414,18 +490,14 @@ void Integrator::compute_forces(SimState& state, const Config& config,
     // PM
     {
         ScopedTimer timer(diag, TimerRegion::PM);
-        if (config.use_pm) {
-            if (do_pm_step) {
-                state.pm.bin_and_assign_mass(state, config);
-                state.pm.compute_acceleration(state, config);
-                state.pm.interpolate_forces(state, config);
-            }
-            state.gravity.seed_accels_from_pm(state);
-        } else {
-            state.gravity.reset_accels(state, config);
+        if (config.use_pm && do_pm_step) {
+            state.pm.bin_and_assign_mass(state, config);
+            state.pm.compute_acceleration(state, config);
+            state.pm.interpolate_forces(state, config);
         }
     }
 
+    // Density
     {
         ScopedTimer timer(diag, TimerRegion::Density);
         if (config.use_adaptive_softening_dm) {
@@ -462,14 +534,27 @@ void Integrator::compute_forces(SimState& state, const Config& config,
 
     {
         ScopedTimer hydro_timer(diag, TimerRegion::Hydro);
-        HydroSolver::step(state.gas, config, state.scale_factor);
+        HydroSolver::step(state.gas, config, state.scale_factor, ti_dt);
+    }
+
+#ifdef GPU_CPU_PARALLEL_EXECUTION
+    if (config.use_pp) {
+        ScopedTimer timer(diag, TimerRegion::PP);
+        pp_worker.wait();
+    }
+#endif
+
+    // Seed/reset active acc_* and accumulate new PP forces
+    if (config.use_pm) {
+        ScopedTimer timer(diag, TimerRegion::PM);
+        state.gravity.seed_accels_from_pm(state);
+    } else {
+        state.gravity.reset_accels(state, config);
     }
 
     if (config.use_pp) {
         ScopedTimer timer(diag, TimerRegion::PP);
-#ifdef GPU_CPU_PARALLEL_EXECUTION
-        pp_worker.wait();
-#else
+#ifndef GPU_CPU_PARALLEL_EXECUTION
         state.gravity.add_pp_accel(state.dm, state.gas, state.stars,
                                    state.scale_factor, config, diag);
 #endif
@@ -514,7 +599,7 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
     state.total_time = state.ti_total_time * config.timebase_to_float;
 
     Cosmology::update(state, config);
-    compute_forces(state, config, diag);
+    compute_forces(state, config, diag, ti_dt);
 
     // KICK 2 (Half step)
     {
@@ -527,15 +612,14 @@ void Integrator::KDK_step(SimState& state, uint64_t ti_dt, const Config& config,
         state.cooling.apply_cooling(state.gas, config, state.scale_factor);
     }
 
-    if (config.enable_sn_feedback || config.enable_stellar_mass_return) {
-        ScopedTimer timer(diag, TimerRegion::Stars);
-        state.stellar_feedback.apply_feedback(state.stars, state.gas, config,
-                                              state.total_time,
-                                              state.scale_factor);
-    }
-
     if (config.enable_star_formation) {
         ScopedTimer timer(diag, TimerRegion::Stars);
+        if (config.enable_sn_feedback || config.enable_stellar_mass_return) {
+            state.stellar_feedback.apply_feedback(state.stars, state.gas,
+                                                  config, state.total_time,
+                                                  state.scale_factor);
+        }
+
         state.star_formation.apply_star_formation(
             state.gas, state.stars, config, state.total_time,
             state.scale_factor, state.hubble_param,
@@ -567,7 +651,7 @@ void Integrator::initialize(SimState& state, const Config& config) {
     state.stars.sync_and_activate(0, config);
 
     Diagnostics dummy_diag;
-    compute_forces(state, config, dummy_diag, true);
+    compute_forces(state, config, dummy_diag, 0, true);
 
     update_timesteps(state, config);
 

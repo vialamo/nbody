@@ -396,8 +396,7 @@ void Cooling::apply_cooling(GasParticleSystem& gas, const Config& config,
                     gas.total_energy[i] += delta_u;
                     gas.entropy[i] = gamma_minus_1 * gas.u[i] /
                                      std::pow(gas.rho[i], gamma_minus_1);
-                    // This pressure should not be used anywhere until it is
-                    // updated again
+                    // Keep pressure synced for post-cooling CFL and I/O
                     gas.pressure[i] = gamma_minus_1 * local_rho * gas.u[i];
 
                     double delta_E = delta_u * gas.mass[i];
