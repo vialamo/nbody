@@ -129,15 +129,17 @@ void Diagnostics::compute_gas_metrics(const GasParticleSystem& gas,
         max_rho = std::max(max_rho, gas.rho[i]);
         max_p = std::max(max_p, gas.pressure[i]);
 
-        double v_sq = gas.vel_x[i] * gas.vel_x[i] +
-                      gas.vel_y[i] * gas.vel_y[i] + gas.vel_z[i] * gas.vel_z[i];
+        const double vx = gas.vel_x[i] - gas.hydro_kick1_dv_x[i];
+        const double vy = gas.vel_y[i] - gas.hydro_kick1_dv_y[i];
+        const double vz = gas.vel_z[i] - gas.hydro_kick1_dv_z[i];
+        const double v_sq = vx * vx + vy * vy + vz * vz;
         max_v = std::max(max_v, std::sqrt(v_sq));
 
-        double m = gas.mass[i];
+        const double m = gas.mass[i];
         sum_mass += m;
-        sum_px += m * gas.vel_x[i];
-        sum_py += m * gas.vel_y[i];
-        sum_pz += m * gas.vel_z[i];
+        sum_px += m * vx;
+        sum_py += m * vy;
+        sum_pz += m * vz;
 
         sum_ke += 0.5 * m * v_sq;
         sum_ie += m * gas.u[i];

@@ -62,6 +62,7 @@ inline bool get_particle_kick_window(const Config& config,
 
 struct KickResult {
     double ke_spec;
+    double prov_ke_spec;
     double grav_work;
     double drag_work;
 };
@@ -80,28 +81,55 @@ inline KickResult apply_velocity_kicks(GasParticleSystem& gas, size_t i,
 
     if (is_kick1) {
         // Kick 1: Gravity half-kick at t_start -> Hubble drag [t_start, t_mid]
+        // -> Provisional dragged hydro half-kick for 2nd-order drift
         const double vx_g = vx_old + gas.acc_x[i] * dt;
         const double vy_g = vy_old + gas.acc_y[i] * dt;
         const double vz_g = vz_old + gas.acc_z[i] * dt;
         const double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
         res.grav_work = ke_g - ke_old;
 
-        gas.vel_x[i] = vx_g * drag_factor;
-        gas.vel_y[i] = vy_g * drag_factor;
-        gas.vel_z[i] = vz_g * drag_factor;
+        const double vx_d = vx_g * drag_factor;
+        const double vy_d = vy_g * drag_factor;
+        const double vz_d = vz_g * drag_factor;
+        const double ke_d = 0.5 * m * (vx_d * vx_d + vy_d * vy_d + vz_d * vz_d);
+        res.drag_work = ke_d - ke_g;
+
+        const double dv_hx = (gas.hydro_acc_x[i] * dt) * drag_factor;
+        const double dv_hy = (gas.hydro_acc_y[i] * dt) * drag_factor;
+        const double dv_hz = (gas.hydro_acc_z[i] * dt) * drag_factor;
+
+        gas.hydro_kick1_dv_x[i] = dv_hx;
+        gas.hydro_kick1_dv_y[i] = dv_hy;
+        gas.hydro_kick1_dv_z[i] = dv_hz;
+
+        gas.vel_x[i] = vx_d + dv_hx;
+        gas.vel_y[i] = vy_d + dv_hy;
+        gas.vel_z[i] = vz_d + dv_hz;
 
         const double ke_new =
             0.5 * m *
             (gas.vel_x[i] * gas.vel_x[i] + gas.vel_y[i] * gas.vel_y[i] +
              gas.vel_z[i] * gas.vel_z[i]);
-        res.drag_work = ke_new - ke_g;
+        res.prov_ke_spec = (ke_new - ke_d) / m;
         res.ke_spec = ke_new / m;
     } else {
-        // Kick 2: Hydro impulse at t_mid -> Hubble drag [t_mid, t_end] ->
-        // Gravity half-kick at t_end
-        const double vx_h = vx_old + gas.hydro_dv_x[i];
-        const double vy_h = vy_old + gas.hydro_dv_y[i];
-        const double vz_h = vz_old + gas.hydro_dv_z[i];
+        // Kick 2: Back out provisional Kick-1 hydro kick -> Apply pairwise
+        // Riemann impulse at t_mid -> Hubble drag [t_mid, t_end] -> Gravity
+        const double vx_base = vx_old - gas.hydro_kick1_dv_x[i];
+        const double vy_base = vy_old - gas.hydro_kick1_dv_y[i];
+        const double vz_base = vz_old - gas.hydro_kick1_dv_z[i];
+        const double ke_base =
+            0.5 * m *
+            (vx_base * vx_base + vy_base * vy_base + vz_base * vz_base);
+        res.prov_ke_spec = (ke_base - ke_old) / m;
+
+        gas.hydro_kick1_dv_x[i] = 0.0;
+        gas.hydro_kick1_dv_y[i] = 0.0;
+        gas.hydro_kick1_dv_z[i] = 0.0;
+
+        const double vx_h = vx_base + gas.hydro_dv_x[i];
+        const double vy_h = vy_base + gas.hydro_dv_y[i];
+        const double vz_h = vz_base + gas.hydro_dv_z[i];
         const double ke_h = 0.5 * m * (vx_h * vx_h + vy_h * vy_h + vz_h * vz_h);
 
         gas.hydro_dv_x[i] = 0.0;
@@ -292,6 +320,9 @@ KickWork Integrator::compute_kick1_work_from_snap(GasParticleSystem& gas,
     const double cur_vx = gas.vel_x[i];
     const double cur_vy = gas.vel_y[i];
     const double cur_vz = gas.vel_z[i];
+    const double cur_hk1_x = gas.hydro_kick1_dv_x[i];
+    const double cur_hk1_y = gas.hydro_kick1_dv_y[i];
+    const double cur_hk1_z = gas.hydro_kick1_dv_z[i];
     const double cur_u = gas.u[i];
     const double cur_te = gas.total_energy[i];
     const double cur_ent = gas.entropy[i];
@@ -312,18 +343,10 @@ KickWork Integrator::compute_kick1_work_from_snap(GasParticleSystem& gas,
     const double half_dt = 0.5 * static_cast<double>(ti_step_old) * tb;
     const double t1 = t0 + half_dt;
 
-    // Reconstruct scale factor at ti_start (v_code = dx/dt scales as a^-2)
-    double a_start = a_curr;
-    if (config.expanding_universe && gas.ti_global_time > ti_start) {
-        const double t_curr = static_cast<double>(gas.ti_global_time) * tb;
-        double drag_to_curr = 1.0;
-        double dummy_exp = 0.0;
-        Cosmology::compute_step_factors(t0, t_curr, config, drag_to_curr,
-                                        dummy_exp);
-        if (drag_to_curr > 0.0) {
-            a_start = a_curr * std::sqrt(drag_to_curr);
-        }
-    }
+    const double a_start =
+        (config.expanding_universe && gas.ti_global_time > ti_start)
+            ? Cosmology::get_scale_factor(t0, config)
+            : a_curr;
 
     double drag_factor = 1.0;
     double expansion_factor = 0.0;
@@ -335,12 +358,15 @@ KickWork Integrator::compute_kick1_work_from_snap(GasParticleSystem& gas,
     work.grav_work = kin.grav_work;
 
     Thermodynamics::kick_particle_thermodynamics(
-        gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
-        expansion_factor, a_start, config, true, work);
+        gas, i, kin.ke_spec, kin.prov_ke_spec, kin.grav_work, kin.drag_work,
+        half_dt, expansion_factor, a_start, config, true, work);
 
     gas.vel_x[i] = cur_vx;
     gas.vel_y[i] = cur_vy;
     gas.vel_z[i] = cur_vz;
+    gas.hydro_kick1_dv_x[i] = cur_hk1_x;
+    gas.hydro_kick1_dv_y[i] = cur_hk1_y;
+    gas.hydro_kick1_dv_z[i] = cur_hk1_z;
     gas.u[i] = cur_u;
     gas.total_energy[i] = cur_te;
     gas.entropy[i] = cur_ent;
@@ -357,18 +383,23 @@ void Integrator::reapply_wakeup_kick1(GasParticleSystem& gas, size_t i,
     const double half_dt = 0.5 * static_cast<double>(ti_step_new) * tb;
     const double t1 = t0 + half_dt;
 
+    const double a_start =
+        (config.expanding_universe && gas.ti_global_time > ti_start)
+            ? Cosmology::get_scale_factor(t0, config)
+            : a;
+
     double drag_factor = 1.0;
     double expansion_factor = 0.0;
     Cosmology::compute_step_factors(t0, t1, config, drag_factor,
                                     expansion_factor);
 
-    KickWork work;
+    KickWork work{};
     auto kin = apply_velocity_kicks(gas, i, half_dt, drag_factor, true);
     work.grav_work = kin.grav_work;
 
     Thermodynamics::kick_particle_thermodynamics(
-        gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
-        expansion_factor, a, config, true, work);
+        gas, i, kin.ke_spec, kin.prov_ke_spec, kin.grav_work, kin.drag_work,
+        half_dt, expansion_factor, a_start, config, true, work);
 
     gas.budget.gravitational_work += work.grav_work;
     gas.budget.expansion_work += work.exp_work;
@@ -433,8 +464,9 @@ void Integrator::apply_gas_kick(GasParticleSystem& gas, uint64_t ti_dt,
 
             // Thermodynamic Update (integration & arbitration)
             Thermodynamics::kick_particle_thermodynamics(
-                gas, i, kin.ke_spec, kin.grav_work, kin.drag_work, half_dt,
-                expansion_factor, a, config, is_kick1, work);
+                gas, i, kin.ke_spec, kin.prov_ke_spec, kin.grav_work,
+                kin.drag_work, half_dt, expansion_factor, a, config, is_kick1,
+                work);
 
             // Passive scalar (metal) diffusion update
             if (!is_kick1) {

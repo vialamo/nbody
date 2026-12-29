@@ -117,6 +117,18 @@ void StarParticleSystem::update_particle_timesteps(const Config& config,
     if (num_active == 0) return;
 
     const double inv_timebase = 1.0 / config.timebase_to_float;
+    const double current_time =
+        static_cast<double>(ti_global_time) * config.timebase_to_float;
+    const bool limit_sn_horizon = config.enable_sn_feedback &&
+                                  config.sn_delay_myr > 0.0 &&
+                                  config.unit_time_gyr > 0.0;
+    const double t_sn_code =
+        limit_sn_horizon
+            ? ((config.sn_delay_myr * 1.0e-3) / config.unit_time_gyr)
+            : 0.0;
+    const double dt_sn_res =
+        limit_sn_horizon ? std::max(0.05 * t_sn_code, config.timebase_to_float)
+                         : 0.0;
     const uint64_t max_aligned_ti =
         (ti_global_time > 0) ? (ti_global_time & (~ti_global_time + 1))
                              : TimeConstants::TIMEBASE;
@@ -135,6 +147,12 @@ void StarParticleSystem::update_particle_timesteps(const Config& config,
             double dt_grav = std::sqrt(
                 (2.0 * config.gravity_accuracy_eta * epsilon) / a_mag);
             dt_ideal = std::min(dt_ideal, dt_grav);
+        }
+
+        // Keep unexploded stars from sleeping far past sn_delay_myr
+        if (limit_sn_horizon && !has_exploded[i]) {
+            const double dt_to_sn = (birth_time[i] + t_sn_code) - current_time;
+            dt_ideal = std::min(dt_ideal, std::max(dt_to_sn, dt_sn_res));
         }
 
         // Power-of-two binning

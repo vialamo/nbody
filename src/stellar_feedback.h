@@ -26,9 +26,10 @@ class StellarFeedback {
     struct ActiveStar {
         size_t idx;
         double dm_eject;
+        double dm_massive;
+        double dm_agb;
         uint8_t do_mass_return;
         uint8_t do_sn_burst;
-        uint8_t was_exploded;
     };
 
     // Move-friendly wrapper so std::vector<AtomicFlag> can resize cleanly

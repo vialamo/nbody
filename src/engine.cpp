@@ -55,6 +55,7 @@ TimestepInfo SimulationEngine::get_timestep() const {
         uint64_t ti_gas =
             get_next_sync_ti(state.gas.ti_end, state.gas.num_particles,
                              state.gas.ti_global_time);
+        ti_gas = std::min(ti_gas, state.gas.ti_pending_wakeup);
         uint64_t ti_dm = get_next_sync_ti(
             state.dm.ti_end, state.dm.num_particles, state.dm.ti_global_time);
 

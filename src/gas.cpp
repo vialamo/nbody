@@ -62,6 +62,12 @@ GasParticleSystem::GasParticleSystem(const Config& config) {
     snap_u.reserve(config.num_gas_particles);
     snap_total_energy.reserve(config.num_gas_particles);
 
+    hydro_kick1_dv_x.reserve(config.num_gas_particles);
+    hydro_kick1_dv_y.reserve(config.num_gas_particles);
+    hydro_kick1_dv_z.reserve(config.num_gas_particles);
+
+    pending_sn_energy.reserve(config.num_gas_particles);
+
     id.reserve(config.num_gas_particles);
 }
 
@@ -127,6 +133,12 @@ void GasParticleSystem::add_particle(double px, double py, double pz, double vx,
     snap_u.push_back(0.0);
     snap_total_energy.push_back(0.0);
 
+    hydro_kick1_dv_x.push_back(0.0);
+    hydro_kick1_dv_y.push_back(0.0);
+    hydro_kick1_dv_z.push_back(0.0);
+
+    pending_sn_energy.push_back(0.0);
+
     id.push_back(next_id++);
 }
 
@@ -170,6 +182,12 @@ void GasParticleSystem::sort_arrays(const std::vector<int>& sorted_indices) {
     permute_array(snap_u, scratch_double, sorted_indices);
     permute_array(snap_total_energy, scratch_double, sorted_indices);
 
+    permute_array(hydro_kick1_dv_x, scratch_double, sorted_indices);
+    permute_array(hydro_kick1_dv_y, scratch_double, sorted_indices);
+    permute_array(hydro_kick1_dv_z, scratch_double, sorted_indices);
+
+    permute_array(pending_sn_energy, scratch_double, sorted_indices);
+
     // Eigen types
     permute_array(B_matrix, scratch_mat3, sorted_indices);
     permute_array(grad_rho, scratch_vec3, sorted_indices);
@@ -209,6 +227,7 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
                                           const Config& config) {
     if (!config.individual_particle_timesteps) {
         ti_global_time += ti_dt;
+        ti_pending_wakeup = std::numeric_limits<uint64_t>::max();
         active_indices.clear();
         for (size_t i = 0; i < num_particles; ++i) {
             is_active[i] = 1;
@@ -266,6 +285,8 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
         }
     }
 
+    ti_pending_wakeup = std::numeric_limits<uint64_t>::max();
+
     // Advance global clock
     ti_global_time = new_ti_global_time;
 
@@ -298,6 +319,7 @@ void GasParticleSystem::sync_and_activate(Integrator& integrator,
 void GasParticleSystem::update_particle_timesteps(const Config& config,
                                                   double softening_length,
                                                   double hubble_param) {
+    ti_pending_wakeup = std::numeric_limits<uint64_t>::max();
     if (num_particles == 0) return;
 
     double dt_max = config.fixed_dt;
@@ -308,7 +330,6 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
     }
 
     if (!config.individual_particle_timesteps) {
-        // Under global timesteps, calculate the integer step from dt_max
         uint64_t ti_dt =
             static_cast<uint64_t>(dt_max / config.timebase_to_float);
         if (ti_dt == 0) ti_dt = 1;
@@ -320,52 +341,39 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
         return;
     }
 
-    double epsilon = softening_length;
-
-    size_t num_active = get_num_active();
-    if (num_active == 0) return;
-
+    const double epsilon = softening_length;
     const double inv_timebase = 1.0 / config.timebase_to_float;
     const uint64_t max_aligned_ti =
         (ti_global_time > 0) ? (ti_global_time & (~ti_global_time + 1))
                              : TimeConstants::TIMEBASE;
 
-// #define TIMESTEP_DEBUG_CAP
-#ifdef TIMESTEP_DEBUG_CAP
-    uint64_t min_ti_bin = TimeConstants::TIMEBASE;
-#pragma omp parallel for schedule(dynamic, 64) reduction(min : min_ti_bin)
-#else
-#pragma omp parallel for schedule(dynamic, 64)
-#endif
-    for (size_t k = 0; k < num_active; ++k) {
-        size_t i = active_indices[k];
-
+    auto compute_ti_bin = [&](size_t i) -> uint64_t {
         double dt_ideal = dt_max;
 
         // Gravity Timestep
-        double a_mag = std::sqrt(acc_x[i] * acc_x[i] + acc_y[i] * acc_y[i] +
-                                 acc_z[i] * acc_z[i]);
+        const double a_mag = std::sqrt(
+            acc_x[i] * acc_x[i] + acc_y[i] * acc_y[i] + acc_z[i] * acc_z[i]);
         if (a_mag > 0.0) {
             double eps_i = epsilon;
             if (config.use_adaptive_softening_gas) {
-                double eps_max = config.use_pm
-                                     ? std::sqrt(config.cutoff_radius_squared)
-                                     : std::numeric_limits<double>::infinity();
+                const double eps_max =
+                    config.use_pm ? std::sqrt(config.cutoff_radius_squared)
+                                  : std::numeric_limits<double>::infinity();
                 eps_i = std::clamp(h[i], softening_length, eps_max);
             }
-            double dt_grav =
+            const double dt_grav =
                 std::sqrt((2.0 * config.gravity_accuracy_eta * eps_i) / a_mag);
             dt_ideal = std::min(dt_ideal, dt_grav);
         }
 
-        // CFL Timestep (include post-Kick2 / cooling / feedback sound speed)
+        // CFL Timestep (v_sig_max includes any pending SN sound-speed preview)
         const double c_s_i =
             (rho[i] > 0.0 && pressure[i] > 0.0)
                 ? std::sqrt(config.gamma * pressure[i] / rho[i])
                 : 0.0;
         const double v_sig = std::max(v_sig_max[i], 2.0 * c_s_i);
         if (v_sig > HydroSolver::MIN_SIGNAL_VELOCITY) {
-            double dt_cfl = (h[i] / v_sig) * config.hydro_courant_factor;
+            const double dt_cfl = (h[i] / v_sig) * config.hydro_courant_factor;
             dt_ideal = std::min(dt_ideal, dt_cfl);
         }
 
@@ -374,61 +382,43 @@ void GasParticleSystem::update_particle_timesteps(const Config& config,
         if (dt_ideal >= config.fixed_dt) {
             ti_bin = TimeConstants::TIMEBASE;
         } else {
-            uint64_t ti_ideal = static_cast<uint64_t>(dt_ideal * inv_timebase);
-            // Largest power of 2 <= ti_ideal (clamped to 1)
+            const uint64_t ti_ideal =
+                static_cast<uint64_t>(dt_ideal * inv_timebase);
             ti_bin = (ti_ideal <= 1)
                          ? 1ULL
                          : (1ULL << (63 - __builtin_clzll(ti_ideal)));
         }
 
-        // A particle can only adopt a timestep bin if the current global clock
-        // is aligned to an integer multiple of that bin's boundary
-        ti_bin = std::min(ti_bin, max_aligned_ti);
+        return std::min(ti_bin, max_aligned_ti);
+    };
 
-        // Diagnostic tracker (ti_bin == 1 is identical to n ==
-        // MAX_TIMESTEP_BIN_DEPTH)
-        if (ti_bin == 1 && ti_global_time > 0) {
+    const size_t num_active = get_num_active();
+    if (num_active > 0) {
+#pragma omp parallel for schedule(dynamic, 64)
+        for (size_t k = 0; k < num_active; ++k) {
+            const size_t i = active_indices[k];
+            const uint64_t ti_bin = compute_ti_bin(i);
+
+            if (ti_bin == 1 && ti_global_time > 0) {
 #pragma omp atomic
-            diag.particles_at_min_dt++;
-        }
+                diag.particles_at_min_dt++;
+            }
 
-        // Update
-        changed_timestep[i] =
-            (changed_timestep[i] || ti_step[i] != ti_bin) ? 1 : 0;
-        ti_step[i] = ti_bin;
-        ti_end[i] = ti_global_time + ti_bin;
-#ifdef TIMESTEP_DEBUG_CAP
-        min_ti_bin = std::min(min_ti_bin, ti_bin);
-#endif
+            changed_timestep[i] =
+                (changed_timestep[i] || ti_step[i] != ti_bin) ? 1 : 0;
+            ti_step[i] = ti_bin;
+            ti_end[i] = ti_global_time + ti_bin;
+        }
     }
 
-#ifdef TIMESTEP_DEBUG_CAP
-    // Temporary debug cap:
-    //   1 -> all gas particles awake every cycle (lockstep power-of-two bins)
-    //   2 -> allow at most 1 bin level of sleeping (2x spread)
-    //   4 -> allow at most 2 bin levels of sleeping (4x spread), etc.
-    constexpr uint64_t DEBUG_MAX_BIN_SPREAD = 16;
-    const uint64_t max_allowed_bin =
-        (min_ti_bin <= TimeConstants::TIMEBASE / DEBUG_MAX_BIN_SPREAD)
-            ? (min_ti_bin * DEBUG_MAX_BIN_SPREAD)
-            : TimeConstants::TIMEBASE;
-
-#pragma omp parallel for schedule(static)
-    for (size_t k = 0; k < num_active; ++k) {
-        size_t i = active_indices[k];
-        uint64_t ti_bin = std::min(ti_step[i], max_allowed_bin);
-
-        if (ti_bin == 1 && ti_global_time > 0) {
-#pragma omp atomic
-            diag.particles_at_min_dt++;
-        }
-
-        changed_timestep[i] =
-            (changed_timestep[i] || ti_step[i] != ti_bin) ? 1 : 0;
-        ti_step[i] = ti_bin;
-        ti_end[i] = ti_global_time + ti_bin;
+    // Constrain the next macro-step for sleeping particles flagged for wakeup
+    uint64_t min_wakeup_ti = std::numeric_limits<uint64_t>::max();
+#pragma omp parallel for schedule(static) reduction(min : min_wakeup_ti)
+    for (size_t i = 0; i < num_particles; ++i) {
+        if (!needs_wakeup[i]) continue;
+        min_wakeup_ti = std::min(min_wakeup_ti, compute_ti_bin(i));
     }
-#endif
+    ti_pending_wakeup = min_wakeup_ti;
 }
 
 void GasParticleSystem::enforce_timestep_restrictions(uint64_t ti_dt,
@@ -613,6 +603,12 @@ void GasParticleSystem::remove_particles(
         swap_and_pop(n_enc_final, idx, n);
         swap_and_pop(id, idx, n);
 
+        swap_and_pop(hydro_kick1_dv_x, idx, n);
+        swap_and_pop(hydro_kick1_dv_y, idx, n);
+        swap_and_pop(hydro_kick1_dv_z, idx, n);
+
+        swap_and_pop(pending_sn_energy, idx, n);
+
 #ifdef USE_DUAL_METRIC_MFM
         swap_and_pop(B_face_matrix, idx, n);
         swap_and_pop(stencil_quality, idx, n);
@@ -642,6 +638,13 @@ void GasParticleSystem::reset_accumulators() {
     std::fill(hydro_du.begin(), hydro_du.end(), 0.0);
     std::fill(hydro_de.begin(), hydro_de.end(), 0.0);
     std::fill(hydro_dM_Z.begin(), hydro_dM_Z.end(), 0.0);
+
+    std::fill(hydro_kick1_dv_x.begin(), hydro_kick1_dv_x.end(), 0.0);
+    std::fill(hydro_kick1_dv_y.begin(), hydro_kick1_dv_y.end(), 0.0);
+    std::fill(hydro_kick1_dv_z.begin(), hydro_kick1_dv_z.end(), 0.0);
+
+    std::fill(pending_sn_energy.begin(), pending_sn_energy.end(), 0.0);
+    ti_pending_wakeup = std::numeric_limits<uint64_t>::max();
 }
 
 void GasParticleSystem::reset_diagnostic_counters() {

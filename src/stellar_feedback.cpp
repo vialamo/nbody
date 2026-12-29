@@ -38,11 +38,53 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
         return 0;
     }
 
+    const double a2 = a * a;
+    const double inv_a2 = 1.0 / a2;
+    const double gamma_minus_1 = config.gamma - 1.0;
+
+    size_t total_heated = 0;
+    double step_sn_energy = 0.0;
+
+    // Flush staged SNII thermal energy onto particles that just woke up
+    const size_t num_active_gas = gas.get_num_active();
+    if (config.individual_particle_timesteps && config.enable_sn_feedback &&
+        num_active_gas > 0) {
+#pragma omp parallel for schedule(static) \
+    reduction(+ : total_heated, step_sn_energy) if (num_active_gas >= 256)
+        for (size_t k = 0; k < num_active_gas; ++k) {
+            const size_t i = static_cast<size_t>(gas.active_indices[k]);
+            const double staged_e_a2 = gas.pending_sn_energy[i];
+            if (staged_e_a2 <= 0.0) continue;
+
+            gas.pending_sn_energy[i] = 0.0;
+
+            const double m_i = gas.mass[i];
+            if (m_i <= 0.0) continue;
+
+            const double dE_sn = staged_e_a2 * inv_a2;
+            const double du_sn = dE_sn / m_i;
+            const double rho_i = gas.rho[i];
+
+            gas.u[i] += du_sn;
+            gas.total_energy[i] += du_sn;
+            gas.entropy[i] =
+                gamma_minus_1 * gas.u[i] / std::pow(rho_i, gamma_minus_1);
+            gas.pressure[i] = gamma_minus_1 * rho_i * gas.u[i];
+
+            const double c_s_new =
+                std::sqrt(config.gamma * gas.pressure[i] / rho_i);
+            gas.v_sig_max[i] = std::max(gas.v_sig_max[i], 2.0 * c_s_new);
+            gas.changed_timestep[i] = 1;
+
+            step_sn_energy += dE_sn;
+            total_heated++;
+        }
+    }
+
     const double code_to_myr = config.unit_time_gyr * 1.0e3;
     const double t_sn_code =
         (config.sn_delay_myr * 1.0e-3) / config.unit_time_gyr;
 
-    const double gamma_minus_1 = config.gamma - 1.0;
     const double delta_u_phys =
         (Constants::K_B_CGS * config.sn_delta_t_k) /
         (gamma_minus_1 * config.sn_mu_ionized * Constants::M_P_CGS);
@@ -53,6 +95,31 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
     const double eps_sn_cgs =
         config.sn_energy_per_msun_erg / Constants::MSUN_CGS;
     const double u_floor = Thermodynamics::get_u_floor(a, config);
+
+    auto compute_mass_loss_frac = [&](double age_myr) -> double {
+        if (age_myr <= config.stellar_mass_return_t0_myr) return 0.0;
+        const double f_raw =
+            config.stellar_mass_return_f0 *
+            std::log((age_myr - config.stellar_mass_return_t0_myr) /
+                         config.stellar_mass_return_lambda_myr +
+                     1.0);
+        return std::clamp(f_raw, 0.0, config.stellar_mass_return_max_frac);
+    };
+
+    const double f_loss_sn = config.enable_stellar_mass_return
+                                 ? compute_mass_loss_frac(config.sn_delay_myr)
+                                 : 0.0;
+    const double sn_ejecta_yield =
+        (config.enable_stellar_mass_return && config.enable_sn_feedback &&
+         config.sn_metal_yield > 0.0 && f_loss_sn > 0.0)
+            ? std::min(1.0, config.sn_metal_yield / f_loss_sn)
+            : 0.0;
+    const double prompt_sn_residual_yield =
+        (!config.enable_stellar_mass_return)
+            ? config.sn_metal_yield
+            : ((config.enable_sn_feedback && config.sn_metal_yield > f_loss_sn)
+                   ? (config.sn_metal_yield - f_loss_sn)
+                   : 0.0);
 
     const size_t target_ngb = std::min(
         static_cast<size_t>(config.target_neighbors), gas.num_particles);
@@ -75,6 +142,10 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
 #pragma omp for schedule(static) nowait
         for (int64_t s_idx = 0; s_idx < num_stars; ++s_idx) {
             const size_t s = static_cast<size_t>(s_idx);
+            if (config.individual_particle_timesteps && !stars.is_active[s]) {
+                continue;
+            }
+
             const double age_code = t - stars.birth_time[s];
             if (age_code <= 0.0) continue;
 
@@ -83,30 +154,31 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                                      !was_exploded && (age_code >= t_sn_code);
 
             // Evaluate cumulative Chabrier SSP mass loss (Leitner & Kravtsov
-            // 2011)
+            // 2011), partitioned at the SNII/AGB turnoff boundary
             double dm_eject = 0.0;
+            double dm_massive = 0.0;
+            double dm_agb = 0.0;
             bool do_mass_return = false;
             if (config.enable_stellar_mass_return) {
                 const double age_myr = age_code * code_to_myr;
-                if (age_myr > config.stellar_mass_return_t0_myr) {
-                    double f_loss =
-                        config.stellar_mass_return_f0 *
-                        std::log((age_myr - config.stellar_mass_return_t0_myr) /
-                                     config.stellar_mass_return_lambda_myr +
-                                 1.0);
-                    f_loss = std::clamp(f_loss, 0.0,
-                                        config.stellar_mass_return_max_frac);
-
+                const double f_loss = compute_mass_loss_frac(age_myr);
+                if (f_loss > 0.0) {
                     const double m_init = stars.initial_mass[s];
+                    const double m_prev = stars.mass[s];
                     const double m_target = m_init * (1.0 - f_loss);
-                    if (stars.mass[s] > m_target) {
-                        const double candidate_dm = stars.mass[s] - m_target;
+                    if (m_prev > m_target) {
+                        const double candidate_dm = m_prev - m_target;
                         const bool cadence_met =
                             (candidate_dm >=
                              config.stellar_mass_return_min_step_frac * m_init);
-                        if (do_sn_burst ||
-                            (stars.is_active[s] && cadence_met)) {
+                        if (do_sn_burst || cadence_met) {
                             dm_eject = candidate_dm;
+                            const double m_sn_boundary =
+                                m_init * (1.0 - f_loss_sn);
+                            dm_massive = std::max(
+                                0.0,
+                                m_prev - std::max(m_target, m_sn_boundary));
+                            dm_agb = dm_eject - dm_massive;
                             do_mass_return = true;
                         }
                     }
@@ -116,9 +188,9 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
             if (!do_sn_burst && !do_mass_return) continue;
 
             local_active.push_back(
-                {s, dm_eject, static_cast<uint8_t>(do_mass_return ? 1 : 0),
-                 static_cast<uint8_t>(do_sn_burst ? 1 : 0),
-                 static_cast<uint8_t>(was_exploded ? 1 : 0)});
+                {s, dm_eject, dm_massive, dm_agb,
+                 static_cast<uint8_t>(do_mass_return ? 1 : 0),
+                 static_cast<uint8_t>(do_sn_burst ? 1 : 0)});
         }
 
         if (!local_active.empty()) {
@@ -132,7 +204,8 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
     }
 
     if (ws.active_stars.empty()) {
-        return 0;
+        gas.budget.sn_feedback_energy += step_sn_energy;
+        return total_heated;
     }
 
     const uint64_t seed_u64 = static_cast<uint64_t>(config.seed);
@@ -140,15 +213,12 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
     ws.prepare(gas.num_particles, ws.active_stars.size() * target_ngb);
     const uint64_t* gas_ids = gas.id.data();
 
-    size_t total_heated = 0;
-    double step_sn_energy = 0.0;
     double step_ke_returned = 0.0;
 
 // ========================================================================
 // Parallel LBVH gather & atomic accumulation of conserved deltas
 // ========================================================================
-#pragma omp parallel reduction(+ : total_heated, step_sn_energy, \
-                                   step_ke_returned) if (num_active > 1)
+#pragma omp parallel reduction(+ : step_ke_returned) if (num_active > 1)
     {
         std::vector<GasNeighbor> neighbors;
         neighbors.reserve(target_ngb * 2);
@@ -163,7 +233,6 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
             const size_t s = item.idx;
             const bool do_mass_return = (item.do_mass_return != 0);
             const bool do_sn_burst = (item.do_sn_burst != 0);
-            const bool was_exploded = (item.was_exploded != 0);
             const double dm_eject = item.dm_eject;
 
             const double sx = stars.pos_x[s];
@@ -236,25 +305,29 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 }
             }
 
-            // Metal budget (recycled envelope + AGB/SNIa + prompt SNII)
+            // Metal budget (recycled envelope + SNII massive-star ejecta +
+            // delayed AGB/SNIa ejecta)
             const double z_star = std::clamp(stars.metal_frac[s], 0.0, 1.0);
             double dm_z_total = 0.0;
 
             if (do_mass_return) {
                 dm_z_total += z_star * dm_eject;
 
-                // Hopkins 2018, Appendix A
-                // Delayed Type Ia supernovae and AGB stars
-                if (was_exploded && config.agb_metal_yield > 0.0) {
+                if (sn_ejecta_yield > 0.0 && item.dm_massive > 0.0) {
                     dm_z_total +=
-                        config.agb_metal_yield * dm_eject * (1.0 - z_star);
+                        sn_ejecta_yield * item.dm_massive * (1.0 - z_star);
+                }
+
+                if (config.agb_metal_yield > 0.0 && item.dm_agb > 0.0) {
+                    dm_z_total +=
+                        config.agb_metal_yield * item.dm_agb * (1.0 - z_star);
                 }
 
                 dm_z_total = std::min(dm_z_total, dm_eject);
             }
 
-            if (do_sn_burst && config.sn_metal_yield > 0.0) {
-                dm_z_total += config.sn_metal_yield * stars.initial_mass[s] *
+            if (do_sn_burst && prompt_sn_residual_yield > 0.0) {
+                dm_z_total += prompt_sn_residual_yield * stars.initial_mass[s] *
                               (1.0 - z_star);
             }
 
@@ -368,9 +441,6 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                                         1, std::memory_order_relaxed) == 0) {
                                     local_touched.push_back(j);
                                 }
-
-                                step_sn_energy += dE_sn;
-                                total_heated++;
                             }
                         }
                     }
@@ -399,10 +469,10 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
     double step_k1_floor_delta = 0.0;
     const int64_t num_touched = static_cast<int64_t>(ws.touched_indices.size());
 
-#pragma omp parallel for schedule(static)                                      \
-    reduction(+ : step_floor_injection, step_k1_grav_delta, step_k1_exp_delta, \
-                  step_k1_def_delta, step_k1_ent_delta,                        \
-                  step_k1_floor_delta) if (num_touched >= 64)
+#pragma omp parallel for schedule(static) reduction(                  \
+        + : total_heated, step_sn_energy, step_floor_injection,       \
+            step_k1_grav_delta, step_k1_exp_delta, step_k1_def_delta, \
+            step_k1_ent_delta, step_k1_floor_delta) if (num_touched >= 64)
     for (int64_t idx = 0; idx < num_touched; ++idx) {
         const int j = ws.touched_indices[static_cast<size_t>(idx)];
         const size_t ju = static_cast<size_t>(j);
@@ -426,12 +496,28 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
             continue;
         }
 
+        const bool is_sleeping =
+            config.individual_particle_timesteps && !gas.is_active[j];
+
+        // Pure SN heating on a sleeping neighbor: leave cold step & snapshot
+        // untouched, stage conserved energy, and preview hot CFL sound speed
+        if (is_sleeping && d.dm <= 0.0) {
+            gas.pending_sn_energy[j] += d.dE_sn * a2;
+            const double rho_j = gas.rho[j];
+            const double u_preview =
+                gas.u[j] + (gas.pending_sn_energy[j] * inv_a2) * inv_m_new;
+            const double p_preview = gamma_minus_1 * rho_j * u_preview;
+            const double c_s_preview =
+                std::sqrt(config.gamma * p_preview / rho_j);
+            gas.v_sig_max[j] = std::max(gas.v_sig_max[j], 2.0 * c_s_preview);
+            gas.needs_wakeup[j] = 1;
+            continue;
+        }
+
         const double v0x = gas.vel_x[j];
         const double v0y = gas.vel_y[j];
         const double v0z = gas.vel_z[j];
 
-        const bool is_sleeping =
-            config.individual_particle_timesteps && !gas.is_active[j];
         KickWork old_k1{};
         if (is_sleeping) {
             old_k1 =
@@ -440,15 +526,20 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
 
         double rho_new = gas.rho[j];
         if (d.dm > 0.0) {
+            const double mass_ratio = m_old * inv_m_new;
             rho_new *= (m_new / m_old);
             gas.rho[j] = rho_new;
             gas.mass[j] = m_new;
+            gas.hydro_acc_x[j] *= mass_ratio;
+            gas.hydro_acc_y[j] *= mass_ratio;
+            gas.hydro_acc_z[j] *= mass_ratio;
         }
 
         const double inv_rho_gm1 = 1.0 / std::pow(rho_new, gamma_minus_1);
         const double u_eff_floor = std::max(
             u_floor, Thermodynamics::get_eos_u_code(rho_new, a, config));
-        const double du_sn = d.dE_sn * inv_m_new;
+        const double du_sn_immediate =
+            is_sleeping ? 0.0 : (d.dE_sn * inv_m_new);
 
         if (d.dm > 0.0) {
             const double dp_sq =
@@ -467,7 +558,7 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 }
                 u_new = u_eff_floor;
             }
-            u_new += du_sn;
+            u_new += du_sn_immediate;
 
             gas.vel_x[j] = vx_new;
             gas.vel_y[j] = vy_new;
@@ -477,31 +568,33 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 u_new +
                 0.5 * (vx_new * vx_new + vy_new * vy_new + vz_new * vz_new);
         } else {
-            gas.u[j] += du_sn;
-            gas.total_energy[j] += du_sn;
+            gas.u[j] += du_sn_immediate;
+            gas.total_energy[j] += du_sn_immediate;
         }
 
         const double u_curr = gas.u[j];
         gas.entropy[j] = gamma_minus_1 * u_curr * inv_rho_gm1;
         gas.pressure[j] = gamma_minus_1 * rho_new * u_curr;
 
-        const double c_s_new =
-            std::sqrt(config.gamma * gas.pressure[j] / rho_new);
-        gas.v_sig_max[j] = std::max(gas.v_sig_max[j], 2.0 * c_s_new);
+        if (!is_sleeping && d.dE_sn > 0.0) {
+            step_sn_energy += d.dE_sn;
+            total_heated++;
+            gas.changed_timestep[j] = 1;
+        }
 
-        // Sleeping particle snapshot sync & wake-up flag
+        // Sleeping particle snapshot sync (mass return) & SN staging
         if (is_sleeping) {
             if (d.dm > 0.0) {
-                // Rescale preserved specific hydro impulses from m_old to m_new
                 const double mass_ratio = m_old * inv_m_new;
                 gas.hydro_dv_x[j] *= mass_ratio;
                 gas.hydro_dv_y[j] *= mass_ratio;
                 gas.hydro_dv_z[j] *= mass_ratio;
                 gas.hydro_du[j] *= mass_ratio;
                 gas.hydro_de[j] *= mass_ratio;
+                gas.hydro_kick1_dv_x[j] *= mass_ratio;
+                gas.hydro_kick1_dv_y[j] *= mass_ratio;
+                gas.hydro_kick1_dv_z[j] *= mass_ratio;
 
-                // Shift relative momentum & KE sums from v0 frame to snap_vel
-                // frame
                 const double wx = v0x - gas.snap_vel_x[j];
                 const double wy = v0y - gas.snap_vel_y[j];
                 const double wz = v0z - gas.snap_vel_z[j];
@@ -527,7 +620,6 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                     step_floor_injection += (u_eff_floor - su_new) * m_new;
                     su_new = u_eff_floor;
                 }
-                su_new += du_sn;
 
                 gas.snap_vel_x[j] = svx_new;
                 gas.snap_vel_y[j] = svy_new;
@@ -536,22 +628,33 @@ size_t StellarFeedback::apply_feedback(StarParticleSystem& stars,
                 gas.snap_total_energy[j] =
                     su_new + 0.5 * (svx_new * svx_new + svy_new * svy_new +
                                     svz_new * svz_new);
-            } else {
-                gas.snap_u[j] += du_sn;
-                gas.snap_total_energy[j] += du_sn;
+
+                const KickWork new_k1 =
+                    Integrator::compute_kick1_work_from_snap(gas, ju, a,
+                                                             config);
+                step_k1_grav_delta += (new_k1.grav_work - old_k1.grav_work);
+                step_k1_exp_delta += (new_k1.exp_work - old_k1.exp_work);
+                step_k1_def_delta += (new_k1.def_energy - old_k1.def_energy);
+                step_k1_ent_delta +=
+                    (new_k1.entropy_energy - old_k1.entropy_energy);
+                step_k1_floor_delta +=
+                    (new_k1.injected_energy - old_k1.injected_energy);
+            }
+
+            if (d.dE_sn > 0.0) {
+                gas.pending_sn_energy[j] += d.dE_sn * a2;
             }
             gas.needs_wakeup[j] = 1;
-
-            const KickWork new_k1 =
-                Integrator::compute_kick1_work_from_snap(gas, ju, a, config);
-            step_k1_grav_delta += (new_k1.grav_work - old_k1.grav_work);
-            step_k1_exp_delta += (new_k1.exp_work - old_k1.exp_work);
-            step_k1_def_delta += (new_k1.def_energy - old_k1.def_energy);
-            step_k1_ent_delta +=
-                (new_k1.entropy_energy - old_k1.entropy_energy);
-            step_k1_floor_delta +=
-                (new_k1.injected_energy - old_k1.injected_energy);
         }
+
+        const double u_preview =
+            u_curr + (is_sleeping
+                          ? (gas.pending_sn_energy[j] * inv_a2) * inv_m_new
+                          : 0.0);
+        const double p_preview = gamma_minus_1 * rho_new * u_preview;
+        const double c_s_preview =
+            std::sqrt(config.gamma * p_preview / rho_new);
+        gas.v_sig_max[j] = std::max(gas.v_sig_max[j], 2.0 * c_s_preview);
     }
 
     if (step_ke_returned > 0.0) {

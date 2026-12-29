@@ -28,7 +28,7 @@ The code is written in C++17 and relies on the following libraries:
 
 ### 2.2 Memory Layout
 
-Particle data are stored in Structure-of-Arrays (SoA) layout, with dark each species held in separate containers. This layout favors SIMD vectorization of inner loops and GPU memory coalescing. Each species carry additional fields specific to its type.
+Particle data are stored in Structure-of-Arrays (SoA) layout, with each particle species held in a separate container. This layout favors SIMD vectorization of inner loops and GPU memory coalescing. Each species carries additional fields specific to its type.
 
 ### 2.3 Parallelism Model
 
@@ -40,25 +40,24 @@ The main loop has the following structure:
 
 ```
 while (a < a_end) {
-    1. Sync clocks & process Saitoh-Makino wake-ups
-    2. Kick 1          (half-step gravity + Hubble drag + thermodynamics)
-    3. Drift           (full-step comoving position update)
+    1. Sync clocks & process Saitoh-Makino / feedback wake-ups
+    2. Kick 1 (half-step gravity + Hubble drag + provisional hydro kick + adiabatic expansion cooling)
+    3. Drift (full-step comoving position update)
     4. Advance clock & update cosmology (a, H)
     5. Update softening & rebuild LBVH tree(s)
     6. Compute long-range PM gravity
-    7. Compute gas density, smoothing lengths h, and B matrices
-    (and DM density/h when adaptive DM softening is enabled)
-    8. Compute MFM hydro (predict primitives, gradients, Riemann fluxes,
+    7. Compute gas density, smoothing lengths h, and B matrices (and DM density/h when adaptive DM softening is enabled)
+    8. Compute MFM hydro (midpoint primitive prediction, gradients, Riemann fluxes,
     metal diffusion) & short-range TreePM gravity (overlapped on GPU)
-    9. Kick 2          (half-step gravity + hydro/diffusion impulses + DEF/entropy switch)
+    9. Kick 2 (replace provisional hydro kick with pairwise impulses + Hubble drag + half-step gravity + DEF/entropy arbitration + metal diffusion)
     10. Apply radiative cooling
-    11. Evaluate stochastic star formation & feedback / metal enrichment
+    11. Evaluate stellar feedback / metal enrichment & stochastic star formation
     12. Assign new particle timesteps
     13. Output snapshots / diagnostics
 }
 ```
 
-This corresponds to the Kick-Drift-Kick (KDK) operator-split leapfrog scheme described in Section 11.
+This corresponds to the Kick-Drift-Kick (KDK) operator-split scheme described in Section 11.
 
 
 
@@ -86,17 +85,17 @@ evaluated every timestep for Hubble-drag and cosmological expansion-cooling term
 
 ### 3.2 Comoving Coordinates
 
-All positions are stored in comoving coordinates $\mathbf{x} = \mathbf{r}/a$, and velocities are stored as comoving velocities $\mathbf{v} = \dot{\mathbf{x}}$. During each drift step, positions are updated in comoving space. During each kick of duration $\Delta t/2$, the Hubble drag term
+All positions are stored in comoving coordinates $\mathbf{x} = \mathbf{r}/a$, and velocities are stored as comoving velocities $\mathbf{v} = \dot{\mathbf{x}}$. During each drift step, positions are updated in comoving space. Across any half-step kick spanning $[t_0, t_1]$, the Hubble drag term
 
 $$\left.\dot{\mathbf{v}}\right\vert{}_{\mathrm{drag}} = -2H(a)\,\mathbf{v}$$
 
-is applied by scaling all particle velocities by $(a / a_{\mathrm{next}})^2$, where $a_{\mathrm{next}} = a(1 + H\Delta t/2)$.
+is integrated analytically by scaling comoving velocities by $[a(t_0) / a(t_1)]^2$, using the exact background solution $a(t)$ from Section 3.1.
 
 ### 3.3 Internal Unit System and Physical Conversions
 
-Internally, the simulation evolves in normalized code units defined by fixing the base domain side length to $1$, the total box mass to $M_\mathrm{tot} = 1$, and the code Hubble constant to $H_0^\mathrm{code} = \frac{2}{3}\Omega_m^{-1/2}$. Under this normalization, the gravitational constant in code units is fixed to $G = 1/(6\pi)$.
+Internally, the simulation evolves in normalized code units anchored to a unit base cube of side length $L_\mathrm{base}^\mathrm{code} = 1$, base mass $M_\mathrm{base}^\mathrm{code} = 1$ (fixing the mean comoving matter density to $\bar{\rho}_m^\mathrm{code} = 1$), and code Hubble constant $H_0^\mathrm{code} = \frac{2}{3}\Omega_m^{-1/2}$. Under this normalization, the gravitational constant in code units is fixed to $G = 1/(6\pi)$. The computational domain may optionally be elongated along the $x$-axis by an integer replication factor $K \ge 1$ (`domain_size_x_factor`), yielding a domain of size $[K, 1, 1]$ in code units with total mass $K$ and $K\times$ the base mesh and particle counts while keeping $\bar{\rho}_m^\mathrm{code}$, spatial resolution, and all unit conversions invariant.
 
-To interface with physical quantities (such as the initial power spectrum, radiative cooling tables, temperature floor, and snapshot metadata), the user specifies the physical box size at $a=1$ via the configuration parameter ($L_\mathrm{box}$). This defines the physical equivalence of $1.0$ code unit:
+To interface with physical quantities (such as the initial power spectrum, radiative cooling tables, temperature floor, and snapshot metadata), the user specifies the physical base-cube side length at $a=1$ via the configuration parameter $L_\mathrm{box}$ (`box_size_mpc`). This defines the physical equivalence of $1.0$ code unit:
 
 | Quantity | Physical equivalence of $1.0$ code unit |
 | --- | --- |
@@ -110,7 +109,6 @@ Physical temperatures are recovered from the comoving code specific internal ene
 $$T = a^2\, u_\mathrm{code}\, U_v^2\, (\gamma - 1)\,\frac{\mu\, m_p}{k_B},$$
 
 where $\mu = 1.22$ is the mean molecular weight for a neutral primordial H/He plasma (76% H, 24% He), $m_p$ is the proton mass, and $k_B$ is the Boltzmann constant.
-
 
 
 ## 4. Initial Conditions
@@ -255,7 +253,7 @@ over all neighboring particles (of any species) within $h_i$, where
 
 $$\Omega_i = 1 + \frac{h_i}{3\rho_i}\sum_j m_j \frac{\partial W(r_{ij}, h_i)}{\partial h_i}$$
 
-is the standard $\nabla h$ correction factor (clamped to $[0.5, 2.0]$). In the force pass, the symmetric correction acceleration
+is the standard $\nabla h$ correction factor (clamped to $[0.25, 10.0]$). In the force pass, the symmetric correction acceleration
 
 $$\mathbf{a}_i^\mathrm{corr} = -\frac{G_\mathrm{com}}{2 m_i} \sum_j \left(m_i \xi_i \frac{\partial W(r_{ij}, \varepsilon_i)}{\partial r} + m_j \xi_j \frac{\partial W(r_{ij}, \varepsilon_j)}{\partial r}\right)\hat{\mathbf{r}}_{ij}$$
 
@@ -312,7 +310,7 @@ For each particle $i$, the volume-weighted least-squares gradient matrix is cons
 
 $$E_{\alpha\beta}^{(i)} = \sum_{j \neq i} V_j \left(x_j^\alpha - x_i^\alpha\right)\left(x_j^\beta - x_i^\beta\right) W(r_{ij}, h_i),$$
 
-where $V_j = m_j/\rho_j$ is the effective particle volume. The inverse $\mathbf{B}_i = \mathbf{E}_i^{-1}$ is computed directly for each $3\times 3$ matrix, and its condition number is evaluated as $\kappa_i = \frac{1}{3}\|\mathbf{E}_i\|_F\|\mathbf{B}_i\|_F$ (an optional Tikhonov-regularized eigendecomposition pseudoinverse is also available). If $\mathbf{E}_i$ is singular or $\kappa_i$ exceeds the maximum allowed condition number (default $5.0$), particle $i$ is flagged as ill-conditioned and its gradients are set to zero. For well-conditioned particles, the gradient of any primitive scalar $\phi \in \{\rho, P, v_x, v_y, v_z\}$ at particle $i$ is
+where $V_j = m_j/\rho_j$ is the effective particle volume. The inverse $\mathbf{B}_i = \mathbf{E}_i^{-1}$ is computed directly for each $3\times 3$ matrix, and its condition number is evaluated as $\kappa_i = \frac{1}{3}\|\mathbf{E}_i\|_F\|\mathbf{B}_i\|_F$ (an optional Tikhonov-regularized eigendecomposition pseudoinverse is also available). If $\mathbf{E}_i$ is singular or $\kappa_i$ exceeds the maximum allowed condition number (default $5.0$), particle $i$ is flagged as ill-conditioned and face reconstructions involving particle $i$ drop to piecewise-constant states (Section 7.4). For well-conditioned particles, the gradient of any primitive scalar $\phi \in \{\rho, P, v_x, v_y, v_z\}$ at particle $i$ is
 
 $$(\nabla\phi)_i = \mathbf{B}_i \sum_{j \neq i} V_j (\phi_j - \phi_i)\, \mathbf{x}_{ij}\, W(r_{ij}, h_i),$$
 
@@ -338,9 +336,9 @@ The effective MFM face area vector (pointing from $i$ to $j$) is
 
 $$\mathbf{A}_{ij} = V_i V_j W(r_{ij}, h_i)\,\mathbf{B}_i\mathbf{x}_{ij} + V_i V_j W(r_{ij}, h_j)\,\mathbf{B}_j\mathbf{x}_{ij}.$$
 
-If $\mathbf{A}_{ij}\cdot\mathbf{x}_{ij} < 0$ or either particle is ill-conditioned, the solver falls back to zeroth-order (piecewise-constant) reconstruction using the SPH-like area vector
+If $\mathbf{A}_{ij}\cdot\mathbf{x}_{ij} < 0$ or either particle is ill-conditioned, the solver falls back to zeroth-order (piecewise-constant) reconstruction using the $\nabla h$-corrected SPH-like area vector
 
-$$\mathbf{A}_{ij}^\mathrm{SPH} = -\left(V_i^2\, \frac{\partial W_i}{\partial r} + V_j^2\, \frac{\partial W_j}{\partial r}\right) \frac{\mathbf{x}_{ij}}{r_{ij}}.$$
+$$\mathbf{A}_{ij}^\mathrm{SPH} = -\left(\frac{V_i^2}{\Omega_i}\, \frac{\partial W_i}{\partial r} + \frac{V_j^2}{\Omega_j}\, \frac{\partial W_j}{\partial r}\right) \frac{\mathbf{x}_{ij}}{r_{ij}}.$$
 
 Otherwise, left and right states at the face are obtained by linear extrapolation from $i$ and $j$ to $\mathbf{x}_f$ using the limited gradients and pairwise limiter.
 
@@ -374,7 +372,7 @@ $$\frac{d(m_i \mathbf{v}_i)}{dt} = -\sum_j P^*_{ij}\,\mathbf{A}_{ij} + m_i \math
 
 $$\frac{d(m_i E_i)}{dt} = -\sum_j P^*_{ij}\,\mathbf{v}^*_{\mathrm{lab},ij}\cdot\mathbf{A}_{ij} + m_i \mathbf{a}_i^\mathrm{grav}\cdot\mathbf{v}_i,$$
 
-with the corresponding internal energy work rate $\dot{u}_i = -\frac{1}{m_i}\sum_j P^*_{ij}(\mathbf{v}^*_{\mathrm{lab},ij} - \mathbf{v}_i)\cdot\mathbf{A}_{ij}$. By construction, $\mathbf{A}_{ij} = -\mathbf{A}_{ji}$, guaranteeing exact antisymmetry. Pairwise impulses are accumulated using the minimum interacting timestep $\Delta t_\mathrm{int} = \min(\Delta t_i, \Delta t_j)$ to maintain exact momentum and energy conservation under individual particle timesteps.
+with the corresponding internal energy work rate $\dot{u}_i = -\frac{1}{m_i}\sum_j P^*_{ij}(\mathbf{v}^*_{\mathrm{lab},ij} - \mathbf{v}_i)\cdot\mathbf{A}_{ij}$. By construction, $\mathbf{A}_{ij} = -\mathbf{A}_{ji}$, guaranteeing exact antisymmetry. In these expressions, face reconstructions and the particle-frame work velocity $\mathbf{v}_i$ use midpoint-predicted states (Section 11.1). Pairwise impulses are integrated over the elapsed shared interval $\Delta t_\mathrm{int} = t_\mathrm{curr} - \max(t_{\mathrm{start},i}, t_{\mathrm{start},j})$ (which reduces to $\min(\Delta t_i, \Delta t_j)$ on aligned block steps while remaining exact across mid-step wake-ups), maintaining exact momentum and energy conservation under individual particle timesteps.
 
 ### 7.7 Equation of State
 
@@ -398,7 +396,7 @@ $$D_i = C_\mathrm{diff}\, |S_i|\, \tilde{h}_i^2, \qquad |S_i| = \sqrt{2\sum_{\al
 
 with default constant $C_\mathrm{diff} = 0.05$ ($D_i = 0$ for ill-conditioned particles). Because $S_{\alpha\beta}$ is trace-free, pure Hubble expansion produces zero artificial diffusion.
 
-Treating metallicity $Z$ as an isotropic passive scalar governed by $\partial(\rho Z)/\partial t = \nabla\cdot(D\rho\nabla Z)$, the MFM face flux is discretized with a direct two-point approximation of the gradient along $\mathbf{x}_{ij}$, $(\nabla Z)_{ij}\cdot\mathbf{A}_{ij} \approx (Z_j - Z_i)(\mathbf{A}_{ij}\cdot\mathbf{x}_{ij})/r_{ij}^2$. Across each active face $(i, j)$, the conservative metal-mass impulse transferred from $j$ to $i$ over $\Delta t_\mathrm{int} = \min(\Delta t_i, \Delta t_j)$ is therefore
+Treating metallicity $Z$ as an isotropic passive scalar governed by $\partial(\rho Z)/\partial t = \nabla\cdot(D\rho\nabla Z)$, the MFM face flux is discretized with a direct two-point approximation of the gradient along $\mathbf{x}_{ij}$, $(\nabla Z)_{ij}\cdot\mathbf{A}_{ij} \approx (Z_j - Z_i)(\mathbf{A}_{ij}\cdot\mathbf{x}_{ij})/r_{ij}^2$. Across each active face $(i, j)$, the conservative metal-mass impulse transferred from $j$ to $i$ over the shared interaction interval $\Delta t_\mathrm{int}$ (Section 7.6) is therefore
 
 $$\Delta M_{Z,ij} = D_{ij}\,\bar{\rho}_{ij}\,\frac{\max(0,\; \mathbf{A}_{ij}\cdot\mathbf{x}_{ij})}{r_{ij}^2}\,(Z_j - Z_i)\,\Delta t_\mathrm{int},$$
 
@@ -413,32 +411,40 @@ Adding $+\Delta M_{Z,ij}$ to particle $i$ and $-\Delta M_{Z,ij}$ to particle $j$
 
 ### 8.1 Energy Arbitration
 
-In cosmological simulations spanning many orders of magnitude in temperature, the internal energy $u$ can be a tiny fraction of the total energy $E$, leading to catastrophic cancellation when computing $u = E - \frac{1}{2}v^2$ in cold, high-Mach-number flows. Following Bryan et al. (1995) and Steinborn et al. (2016), we implement a Dual Energy Formalism (DEF) with an entropy switch that arbitrates each kick step using the explicitly integrated internal energy $u_\mathrm{raw}$, the specific kinetic energy $KE_\mathrm{spec}$, and the local gravitational work scale $\Delta E_\mathrm{grav} = |\mathbf{a}_\mathrm{grav}| h_i$:
+In cosmological simulations spanning many orders of magnitude in temperature, the internal energy $u$ can be a tiny fraction of the total energy $E$, leading to catastrophic cancellation when computing $u = E - \frac{1}{2}v^2$ in cold, high-Mach-number flows. Following Bryan et al. (1995) and Steinborn et al. (2016), we implement a Dual Energy Formalism (DEF) with an optional entropy switch.
 
-1. **Conservative regime (hot/shocked):** If $u_\mathrm{raw} > \alpha_\mathrm{DEF}\,(KE_\mathrm{spec} + \Delta E_\mathrm{grav})$ (default $10^{-3}$), set $u_i = \max(E_i - KE_\mathrm{spec}, 0)$.
-2. **Entropy fallback (cold/smooth):** Otherwise, if $u_\mathrm{raw} < \alpha_\mathrm{kin}\,(\max_{j\in\mathcal{N}(i)} KE_{\mathrm{rel},ij} + u_\mathrm{raw})$ or $u_\mathrm{raw} < \alpha_\mathrm{grav}\,\Delta E_\mathrm{grav}$ (both default $10^{-3}$), recover $u_i$ adiabatically from the stored entropic function $A_i$:
+Because hydrodynamic Riemann fluxes are applied in Kick 2 (Section 11.1), Kick 1 applies adiabatic cosmological expansion cooling directly to $u_i$ and sets $E_i = u_i + KE_\mathrm{spec}$ without performing a total-energy subtraction. During Kick 2, after backing out Kick 1's provisional hydrodynamic kinetic-energy offset from $E_i$ and adding the pairwise-conserved energy impulse, the solver arbitrates between the conserved internal energy $u_\mathrm{cons} = E_i - KE_\mathrm{spec}$ and the explicitly integrated internal energy $u_\mathrm{raw}$ using the specific kinetic energy $KE_\mathrm{spec}$ and the local gravitational work scale $\Delta E_\mathrm{grav} = |\mathbf{a}_\mathrm{grav}| h_i$:
 
-$$u_i = \frac{A_i\,\rho_i^{\gamma - 1}}{\gamma - 1},$$
+1. **Conservative regime (hot/shocked):** If $u_\mathrm{raw} > \alpha_\mathrm{DEF}\,(KE_\mathrm{spec} + \Delta E_\mathrm{grav})$ (default $\alpha_\mathrm{DEF} = 10^{-3}$) and $u_\mathrm{cons} > 0$, set $u_i = u_\mathrm{cons}$.
+2. **Entropy fallback (optional, cold/smooth):** Otherwise, if $\alpha_\mathrm{kin} > 0$ and $u_\mathrm{raw} < \alpha_\mathrm{kin}\,(\max_{j\in\mathcal{N}(i)} KE_{\mathrm{rel},ij} + u_\mathrm{raw})$, or if $\alpha_\mathrm{grav} > 0$ and $u_\mathrm{raw} < \alpha_\mathrm{grav}\,\Delta E_\mathrm{grav}$, recover $u_i$ adiabatically from the stored entropic function $A_i$ (including half-step cosmological expansion cooling),
 
-and resynchronize $E_i = u_i + KE_\mathrm{spec}$.
+$$u_i = \frac{A_i\,\rho_i^{\gamma - 1}}{\gamma - 1}\left(\frac{a(t_0)}{a(t_1)}\right)^{3\gamma - 1},$$
 
-3. **DEF regime (intermediate):** Otherwise, retain the explicitly integrated $u_\mathrm{raw}$ and resynchronize $E_i = u_i + KE_\mathrm{spec}$.
+and resynchronize $E_i = u_i + KE_\mathrm{spec}$. Here $KE_{\mathrm{rel},ij} = \frac{1}{2}|\mathbf{v}_{\mathrm{pred},j} - \mathbf{v}_{\mathrm{pred},i}|^2$ is evaluated from time-synchronized midpoint-predicted velocities. Both $\alpha_\mathrm{kin}$ and $\alpha_\mathrm{grav}$ default to $0$ (disabled in standard simulations, and enabled for ultra-cold smooth-infall tests such as the pre-caustic Zel'dovich pancake).
+
+3. **DEF regime (intermediate):** Otherwise, retain the Galilean-invariant explicitly integrated internal energy $u_i = u_\mathrm{raw}$ and resynchronize $E_i = u_i + KE_\mathrm{spec}$.
 
 ### 8.2 Cosmological Adiabatic Cooling
 
-Gas in an expanding universe undergoes adiabatic $P\,dV$ cooling. Because the code evolves comoving specific internal energy $u_\mathrm{code} = u_\mathrm{phys}/a^2$, each kick applies the exact discrete expansion factor
+Gas in an expanding universe undergoes adiabatic $P\,dV$ cooling. Because the code evolves comoving specific internal energy $u_\mathrm{code} = u_\mathrm{phys}/a^2$, each half-step kick spanning $[t_0, t_1]$ applies the exact discrete expansion factor
 
-$$u_i \leftarrow u_i \left(\frac{a}{a_\mathrm{next}}\right)^{3\gamma - 1},$$
+$$u_i \leftarrow u_i \left(\frac{a(t_0)}{a(t_1)}\right)^{3\gamma - 1},$$
 
 which combines physical adiabatic cooling ($a^{-3(\gamma-1)}$) and comoving energy scaling ($a^{-2}$).
 
-### 8.4 Effective Equation of State (eEOS)
+### 8.3 Thermodynamic Floors and Effective Equation of State (eEOS)
 
-In cosmological simulations where the Jeans mass of cold, dense interstellar gas falls below the mass resolution limit, radiative cooling can trigger artificial numerical fragmentation. Following Schaye & Dalla Vecchia (2008), we optionally enforce a polytropic effective equation of state as a pressure floor for dense gas:
+All gas particles are bounded below by a baseline physical temperature floor $T_\mathrm{floor}$ (default $2.73\;\mathrm{K}$), corresponding to specific internal energy $u_\mathrm{CMB}(a)$. In cosmological simulations where the Jeans mass of cold, dense interstellar gas falls below the mass resolution limit, radiative cooling can also trigger artificial numerical fragmentation. Following Schaye & Dalla Vecchia (2008), we optionally enforce a polytropic effective equation of state (eEOS) for dense gas:
 
-$$T_\mathrm{eos}(n_H) = T_{\mathrm{eos},0}\left(\frac{n_H}{n_{H,*}}\right)^{\gamma_\mathrm{eff} - 1}, \qquad P_\mathrm{eos} = \rho\,\frac{k_B T_\mathrm{eos}}{\mu_\mathrm{eos}\, m_p},$$
+$$T_\mathrm{eos}(n_H) = T_{\mathrm{eos},0}\left(\frac{n_H}{n_{H,*}}\right)^{\gamma_\mathrm{eff} - 1}, \qquad u_\mathrm{eos}(\rho, a) = \frac{k_B T_\mathrm{eos}(n_H)}{(\gamma - 1)\,\mu_\mathrm{eos}\, m_p\, U_v^2\, a^2},$$
 
-with default parameters $\gamma_\mathrm{eff} = 4/3$ (maintaining a constant Jeans mass independent of density), $T_{\mathrm{eos},0} = 10^4\;\mathrm{K}$, $\mu_\mathrm{eos} = 1.2285$, and physical hydrogen number density threshold $n_{H,*} = 0.1\;\mathrm{cm}^{-3}$. To prevent the eEOS from affecting the high-redshift intergalactic medium, it is only active where the gas also exceeds a cosmological overdensity threshold $\rho/\bar{\rho}_\mathrm{gas} \ge \delta_*$ (default $\delta_* = 55.0$). Where active, the pressure floor $P = \max(P_\mathrm{ideal}, P_\mathrm{eos})$ is enforced during primitive prediction, on reconstructed Riemann face states, and after thermodynamic kicks.
+with corresponding comoving pressure $P_\mathrm{eos} = (\gamma - 1)\rho\, u_\mathrm{eos}$ and default parameters $\gamma_\mathrm{eff} = 4/3$ (maintaining a constant Jeans mass independent of density), $T_{\mathrm{eos},0} = 10^4\;\mathrm{K}$, $\mu_\mathrm{eos} = 1.2285$, and physical hydrogen number density threshold $n_{H,*} = 0.1\;\mathrm{cm}^{-3}$. To prevent the eEOS from affecting the high-redshift intergalactic medium, it is only active where the gas also exceeds a cosmological overdensity threshold $\rho/\bar{\rho}_\mathrm{gas} \ge \delta_*$ (default $\delta_* = 55.0$).
+
+Rather than acting solely as a momentum-flux pressure override, the combined floor
+
+$$u_\mathrm{floor,eff}(\rho, a) = \max\!\left(u_\mathrm{CMB}(a),\; u_\mathrm{eos}(\rho, a)\right)$$
+
+is enforced as a true thermodynamic lower bound ($u_i \ge u_\mathrm{floor,eff}$) during initialization, midpoint primitive prediction, thermodynamic kicks, implicit radiative cooling (Section 9.2), and stellar mass-return mixing (Section 10.3), as well as on reconstructed and first-order fallback Riemann face pressures. This keeps $u_i$, $P_i = (\gamma - 1)\rho_i u_i$, $A_i$, Riemann $P\,dV$ work, and CFL sound speeds mutually consistent while allowing shock- or supernova-heated gas ($u_i > u_\mathrm{eos}$) to evolve freely above the polytrope. Any subgrid thermal energy added when gas settles onto the floor is tracked in the global energy budget.
 
 
 ## 9. Radiative Cooling
@@ -459,7 +465,7 @@ In physical CGS units, the specific internal energy evolves due to radiative coo
 
 $$\frac{du}{dt} = \frac{n_H^2}{\rho}\left[\Gamma_\mathrm{tot}(z, n_H, T) - \Lambda_\mathrm{tot}(z, n_H, T)\right], \qquad n_H = \frac{X\rho}{m_p}\;(X = 0.76).$$
 
-In comoving code units, this equation is integrated implicitly over each active particle's timestep $\Delta t$ using a bisection solver with relative tolerance $10^{-5}$ and a maximum of 50 iterations. This guarantees unconditional stability across the steep cooling curve near $T \sim 10^4\;\mathrm{K}$.
+In comoving code units, this equation is integrated implicitly over each active particle's timestep $\Delta t$ using a backward-Euler bisection solver with relative tolerance $10^{-5}$ (maximum 50 iterations), bounded below by the combined thermodynamic floor $u_\mathrm{floor,eff}(\rho_i, a)$ (Section 8.3). Because the backward-Euler residual $f(u) = u - u_\mathrm{old} - \Delta t\,\dot{u}(u)$ is non-monotonic across the $10^4\text{--}10^5\;\mathrm{K}$ radiative cooling peak, cooling steps bracket downward from $u_\mathrm{old}$ to isolate the physical root continuously connected to the pre-cooling state (clamping to $u_\mathrm{floor,eff}$ only when $f(u) > 0$ along the entire downward path). This maintains stability across the steep Ly$\alpha$ cooling cliff near $T \sim 10^4\;\mathrm{K}$ while preventing hot shock- or supernova-heated gas from jumping prematurely across the cooling peak onto the polytropic floor.
 
 ## 10. Star Formation, Feedback, and Metal Enrichment
 
@@ -469,77 +475,78 @@ Cold, dense gas particles are stochastically converted into collisionless star p
 
 1. Physical hydrogen number density $n_H \ge n_{H,\mathrm{sf}}$ (default $0.1\;\mathrm{cm}^{-3}$),
 2. Cosmological gas overdensity $\rho / \bar{\rho}_\mathrm{gas} \ge \delta_\mathrm{sf}$ (default $55.0$),
-3. Gas temperature $T \le T_{\max,\mathrm{sf}}$ (default $1.5 \times 10^4\;\mathrm{K}$), and
+3. Specific internal energy $u_i \le u_{\max,\mathrm{sf}}$, corresponding to a fixed temperature ceiling $T_{\max,\mathrm{sf}}$ (default $1.5 \times 10^4\;\mathrm{K}$), or—when the effective EOS (Section 8.3) is enabled—$\max\!\left(u(T_{\max,\mathrm{sf}}),\; 10^{\Delta\log_{10}T_\mathrm{sf}}\,u_\mathrm{eos}(\rho_i, a)\right)$ with default margin $\Delta\log_{10}T_\mathrm{sf} = 0.5\;\mathrm{dex}$ so dense polytropic gas remains eligible while shock- and supernova-heated gas is excluded, and
 4. Optionally, a converging physical velocity field $\nabla_r \cdot \mathbf{v}_\mathrm{phys} = 3H + \nabla_x \cdot \mathbf{v}_\mathrm{code} < 0$.
 
 Eligible particles form stars at a rate $\dot{\rho}_* = c_*\,\rho / t_\mathrm{dyn}$, where $c_*$ is the star formation efficiency per dynamical time (default $0.05$) and $t_\mathrm{dyn} = (4\pi G \rho_\mathrm{phys})^{-1/2}$. Over timestep $\Delta t$, the conversion probability is
 
 $$p_* = 1 - \exp\!\left(-c_*\,\frac{\Delta t}{t_\mathrm{dyn}}\right).$$
 
-When a random number $r \in [0, 1)$ drawn from a uniform distribution satisfies $r < p_*$, the entire gas particle is converted into a fixed-mass star particle inheriting its position, velocity, mass, and metallicity $Z_* = Z_\mathrm{gas}$, and its removed thermal energy is recorded in the global energy budget.
+When a uniform random draw $r \in [0, 1)$ satisfies $r < p_*$, the gas particle is converted into a star particle inheriting its position, velocity, accelerations, mass, timestep state, and metallicity $Z_* = Z_\mathrm{gas}$, and its removed thermal energy is recorded in the global energy budget.
 
 ### 10.2 Stochastic Thermal Supernova Feedback
 
-Type II supernova (SNII) feedback is modeled using the stochastic thermal heating scheme of Dalla Vecchia & Schaye (2012), which concentrates the energy into a small number of neighbors with a fixed temperature jump $\Delta T$ (default $10^{7.5}\;\mathrm{K}$). Spreading the energy uniformly across all neighbors would instead produce modest temperature increases, causing the injected heat to be radiated away before pressure forces can convert it into outward kinetic energy.
+Type II supernova (SNII) feedback is modeled using the stochastic thermal heating scheme of Dalla Vecchia & Schaye (2012), concentrating the energy into a small number of neighbors with a fixed temperature jump $\Delta T$ (default $10^{7.5}\;\mathrm{K}$) so radiative losses do not quench the blastwave before pressure forces drive outward motion.
 
-When a star particle reaches age $t_\mathrm{SN} = 30\;\mathrm{Myr}$, its total available SNII energy is
+When an active star particle reaches age $\tau \ge t_\mathrm{SN}$ (default $t_\mathrm{SN} = 30\;\mathrm{Myr}$), its total available SNII energy is
 
 $$E_\mathrm{SN} = f_\mathrm{th}\,\epsilon_\mathrm{SN}\, m_{*,0},$$
 
-where $f_\mathrm{th}$ is the thermal coupling efficiency (default $1.0$), $m_{*,0}$ is the star's initial mass, and $\epsilon_\mathrm{SN} = 1.736 \times 10^{49}\;\mathrm{erg}\,M_\odot^{-1}$ corresponds to a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\;\mathrm{erg}$ per SN). The code locates the $N_\mathrm{ngb}$ nearest gas particles with total mass $M_\mathrm{ngb} = \sum_j m_j$ and computes the heating probability
+where $f_\mathrm{th}$ is the thermal coupling efficiency (default $1.0$), $m_{*,0}$ is the star's initial mass, and $\epsilon_\mathrm{SN} = 1.736 \times 10^{49}\;\mathrm{erg}\,M_\odot^{-1}$ corresponds to a Chabrier IMF ($6\text{--}100\,M_\odot$, $10^{51}\;\mathrm{erg}$ per SN). The code locates the $N_\mathrm{ngb}$ nearest gas particles with post-mass-return total mass $M_\mathrm{ngb} = \sum_j m_j'$ and computes the heating probability
 
 $$p_\mathrm{heat} = \frac{E_\mathrm{SN}}{\Delta u_\mathrm{heat}\, M_\mathrm{ngb}},$$
 
-where $\Delta u_\mathrm{heat}$ is the specific internal energy jump corresponding to $\Delta T$ assuming fully ionized gas ($\mu = 0.6$). Each neighbor is stochastically heated by $\Delta u_\mathrm{heat}$ with probability $p_\mathrm{heat}$ (if $p_\mathrm{heat} > 1$, all neighbors are heated with a scaled jump $p_\mathrm{heat}\,\Delta u_\mathrm{heat}$), ensuring that the expectation value of the injected energy equals $E_\mathrm{SN}$.
+where $\Delta u_\mathrm{heat}$ is the specific internal energy jump corresponding to $\Delta T$ assuming fully ionized gas ($\mu = 0.6$). Each neighbor is stochastically selected with probability $p_\mathrm{heat}$ (if $p_\mathrm{heat} > 1$, all neighbors are heated with a scaled jump $p_\mathrm{heat}\,\Delta u_\mathrm{heat}$), ensuring that the expected injected energy equals $E_\mathrm{SN}$.
+
+Under individual block timesteps, active target neighbors receive their thermal energy jump immediately, whereas sleeping target neighbors stage their conserved energy increment ($a^2 \Delta E_\mathrm{SN}$), flag a forced wake-up, and constrain the next macro-step to their post-SN hot CFL bin (Section 11.2). Upon waking on the following sync step, the staged thermal energy is flushed before star formation and timestep assignment, preventing $10^{7.5}\;\mathrm{K}$ blastwave pressures from being integrated retroactively across pre-SN sleep intervals.
 
 ### 10.3 Stellar Mass Return and Metal Enrichment
 
-Aging star particles continuously recycle mass and metals back into the surrounding ISM using the Leitner & Kravtsov (2011) analytical cumulative mass-loss fit for a Chabrier IMF. For a star particle of age $\tau > t_0$, the cumulative fraction of initial mass returned is
+Active star particles continuously recycle mass and metals back into the surrounding ISM using the Leitner & Kravtsov (2011) analytical cumulative mass-loss fit for a Chabrier IMF. For a star particle of age $\tau > t_0$, the cumulative fraction of initial mass returned is
 
 $$f_\mathrm{loss}(\tau) = \min\!\left[f_\mathrm{max},\; f_0 \ln\!\left(\frac{\tau - t_0}{\lambda} + 1\right)\right],$$
 
-with default parameters $f_0 = 0.046$, $\lambda = 0.276\;\mathrm{Myr}$, main-sequence turnoff onset $t_0 = 3.0\;\mathrm{Myr}$, and cap $f_\mathrm{max} = 0.50$. Given the target remaining mass $m_\mathrm{target} = m_{*,0}[1 - f_\mathrm{loss}(\tau)]$, the available ejecta $\Delta M_\mathrm{ej} = m_* - m_\mathrm{target}$ is deposited whenever either the SNII burst fires or an active star accumulates at least $0.5\%$ of $m_{*,0}$ in pending mass loss.
+with default parameters $f_0 = 0.046$, $\lambda = 0.276\;\mathrm{Myr}$, main-sequence turnoff onset $t_0 = 3.0\;\mathrm{Myr}$, and cap $f_\mathrm{max} = 0.50$. Given the target remaining mass $m_\mathrm{target} = m_{*,0}[1 - f_\mathrm{loss}(\tau)]$, the available ejecta $\Delta M_\mathrm{ej} = m_* - m_\mathrm{target}$ is deposited whenever either the SNII burst fires or an active star accumulates at least $0.5\%$ of $m_{*,0}$ in pending mass loss. Evaluating mass loss only on active stars guarantees that stellar masses remain constant across each particle's KDK velocity kicks.
 
 **Conserved kernel-weighted deposition.** Each gas particle $j$ of the $N_\mathrm{ngb}$ nearest neighbors is assigned a normalized cubic-spline weight $w_j = W(r_j, h_\mathrm{kern}) / \sum_k W(r_k, h_\mathrm{kern})$ with support radius $h_\mathrm{kern} = 1.05\,\max_k r_k$, receiving mass $\Delta m_j = w_j \Delta M_\mathrm{ej}$. Mixing ejecta at stellar velocity $\mathbf{v}_*$ into gas particle $j$ updates mass, velocity, and specific internal energy via
 
-$$m_j' = m_j + \Delta m_j, \qquad \mathbf{v}_j' = \frac{m_j \mathbf{v}_j + \Delta m_j \mathbf{v}_*}{m_j'}, \qquad u_j' = \frac{m_j u_j + \frac{1}{2}\dfrac{m_j \Delta m_j}{m_j'}|\mathbf{v}_* - \mathbf{v}_j|^2}{m_j'},$$
+$$m_j' = m_j + \Delta m_j, \qquad \mathbf{v}_j' = \frac{m_j \mathbf{v}_j + \Delta m_j \mathbf{v}_*}{m_j'}, \qquad u_j' = \max\!\left(u_\mathrm{floor,eff},\; \frac{m_j u_j + \frac{1}{2}\dfrac{m_j \Delta m_j}{m_j'}|\mathbf{v}_* - \mathbf{v}_j|^2}{m_j'}\right),$$
 
-where the relative kinetic energy lost in the inelastic velocity mixing thermalizes directly into $u_j'$. This conserves total mass, linear momentum, and total energy across the star–gas system. Density is scaled proportionally ($\rho_j' = \rho_j\, m_j'/m_j$) so the MFM effective volume $V_j = m_j/\rho_j$ remains invariant until the next density pass.
+where the relative kinetic energy lost in inelastic velocity mixing thermalizes directly into $u_j'$. This conserves total mass, linear momentum, and total energy across the star–gas system. Density is scaled proportionally ($\rho_j' = \rho_j\, m_j'/m_j$) so the MFM effective volume $V_j = m_j/\rho_j$ remains invariant until the next density pass, and cached specific hydrodynamic accelerations and impulses are rescaled by $m_j/m_j'$.
 
-**Metal enrichment.** Each mass-return or SNII event ejects a total metal mass
+**Metal enrichment.** To ensure ejected metal mass never exceeds total returned mass in a single step, each mass-return parcel $\Delta M_\mathrm{ej}$ is partitioned across the massive-star turnoff boundary $m_\mathrm{SN} = m_{*,0}[1 - f_\mathrm{loss}(t_\mathrm{SN})]$ into a massive-star component $\Delta M_\mathrm{massive}$ ($\tau \le t_\mathrm{SN}$) and a delayed AGB/Type Ia component $\Delta M_\mathrm{AGB}$ ($\tau > t_\mathrm{SN}$). The total ejected metal mass is
 
-$$\Delta M_{Z,\mathrm{tot}} = Z_*\,\Delta M_\mathrm{ej} + \Delta M_{Z,\mathrm{new}},$$
+$$\Delta M_{Z,\mathrm{tot}} = \min\!\left[\Delta M_\mathrm{ej},\; Z_*\,\Delta M_\mathrm{ej} + \left(y_\mathrm{ej,SN}\,\Delta M_\mathrm{massive} + y_\mathrm{AGB}\,\Delta M_\mathrm{AGB}\right)(1 - Z_*)\right],$$
 
-combining recycled metals already locked in the stellar envelope ($Z_*$) with newly synthesized metals: $y_\mathrm{SNII}\,m_{*,0}(1 - Z_*)$ released once at $t_\mathrm{SN}$ (default $y_\mathrm{SNII} = 0.025$) and $y_\mathrm{AGB}\,\Delta M_\mathrm{ej}(1 - Z_*)$ released continuously during the post-SNII AGB/Type Ia phase (Asymptotic Giant Branch—the late evolutionary stage of low and intermediate-mass stars) (default $y_\mathrm{AGB} = 0.01$). Each neighbor's metallicity updates conservatively as
+where $y_\mathrm{ej,SN} = \min\!\left(1,\; y_\mathrm{SNII} / f_\mathrm{loss}(t_\mathrm{SN})\right)$ distributes the net Chabrier-IMF SNII yield ($y_\mathrm{SNII} = 0.025$ by default) proportionally across massive-star mass loss so cumulative newly synthesized SNII metals integrate identically to $y_\mathrm{SNII}\,m_{*,0}(1 - Z_*)$, and $y_\mathrm{AGB}$ (default $0.01$) sets the post-SNII AGB/Type Ia yield (when continuous mass return is disabled, $y_\mathrm{SNII}\,m_{*,0}(1 - Z_*)$ is deposited promptly at $t_\mathrm{SN}$). Each neighbor's metallicity updates conservatively as
 
-$$Z_j' = \frac{m_j Z_j + w_j \Delta M_{Z,\mathrm{tot}}}{m_j'}.$$
+$$Z_j' = \mathrm{clamp}\!\left(\frac{m_j Z_j + w_j \Delta M_{Z,\mathrm{tot}}}{m_j'},\; 0,\; 1\right),$$
 
-Newly enriched gas immediately couples to the tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
+coupling immediately to tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
 
 
 ## 11. Time Integration
 
 ### 11.1 Kick-Drift-Kick Leapfrog
 
-The code uses a second-order Kick-Drift-Kick (KDK) leapfrog integrator. For a step of size $\Delta t$:
+The code uses a second-order Kick-Drift-Kick (KDK) leapfrog integrator with single-solve midpoint hydrodynamic flux reconciliation (following Hopkins 2015). For a step of size $\Delta t$:
 
-1. **Kick 1:** Advances particle velocities by $\Delta t/2$ using gravitational accelerations and applies Hubble drag and expansion cooling (saving pre-kick gas snapshots for potential wake-up rollbacks).
-2. **Drift:** Advances all particle comoving positions by $\Delta t$ with periodic wrapping.
-3. **Force & Flux Evaluation:** Updates cosmology, rebuilds LBVH trees, computes PM gravity, solves gas densities and smoothing lengths, predicts gas velocities and adiabatic pressures to the current global time, computes MFM gradients and Riemann impulses, and evaluates short-range TreePM gravity.
-4. **Kick 2:** Advances particle velocities by $\Delta t/2$ using the new gravitational accelerations, applies the accumulated hydrodynamic and metal-diffusion impulses to gas particles, applies Hubble drag and expansion cooling, and performs DEF/entropy arbitration.
-5. **Cooling:** Applies implicit radiative cooling to active gas particles.
-6. **Star Formation & Feedback:** Evaluates stochastic star formation on active gas particles and triggers feedback and metal enrichment for eligible star particles.
-
+1. **Kick 1:** Advances particle velocities by $\Delta t/2$ using gravitational accelerations, applies first-half analytic Hubble drag and adiabatic expansion cooling, and applies a Hubble-dragged provisional $\Delta t/2$ hydrodynamic velocity kick to active gas particles so positions drift at second-order midpoint velocities (saving pre-kick gas snapshots for potential wake-up rollbacks).
+2. **Drift:** Advances all particle comoving positions across $\Delta t$ with periodic wrapping.
+3. **Force & Flux Evaluation:** Advances the simulation clock and background cosmology, updates softening, rebuilds LBVH trees, computes PM gravity, solves gas (and optional adaptive DM) densities, smoothing lengths, and gradient matrices, predicts gas velocities and geometric-mean adiabatic pressures to the step midpoint, computes MFM gradients and pairwise Riemann and metal-diffusion impulses, and evaluates short-range TreePM gravity.
+4. **Kick 2:** Backs out Kick 1's provisional hydrodynamic kick on active gas particles and replaces it at the step midpoint with the accumulated pairwise-conserved Riemann impulses, applies second-half Hubble drag and adiabatic expansion cooling, advances velocities by the final $\Delta t/2$ gravitational half-kick, performs DEF/entropy energy arbitration (Section 8.1), and updates diffused metallicities.
+5. **Cooling:** Applies implicit radiative cooling bounded by $u_\mathrm{floor,eff}$ to active gas particles.
+6. **Feedback & Star Formation:** Flushes staged SNII thermal energy onto newly woken gas particles, evaluates stellar mass return, SNII heating, and metal enrichment for active star particles, and evaluates stochastic star formation on active gas particles.
 
 ### 11.2 Individual Particle Timesteps
 
-A hierarchical block timestep scheme (Springel 2005) assigns each particle a power-of-two integer timestep from a global hierarchy with $2^{30}$ ticks spanning the base dynamical step.
+A hierarchical block timestep scheme (Springel 2005) assigns each particle a power-of-two integer timestep from a global hierarchy with $2^{30}$ ticks spanning the base dynamical step, restricting transitions to larger bins to aligned dyadic clock boundaries.
 
-The timestep limiter of Saitoh & Makino (2009) is enforced: if neighboring gas particles differ in timestep by more than a factor of 4, inactive neighbors are flagged for forced wake-up. On the next sync, woken particles roll back to their saved pre-sleep state and perform a catch-up kick over the sleep interval.
+The neighbor timestep limiter of Saitoh & Makino (2009) is enforced alongside feedback wake-ups: if interacting gas neighbors differ in timestep by more than a factor of 4, or if stellar feedback deposits mass or stages SNII thermal energy onto a sleeping gas particle, the sleeping particle is flagged for forced wake-up and its post-event CFL timestep immediately bounds the next global synchronization step. On the next sync, woken particles roll back to their saved start-of-step snapshot (reconstructing the exact start-of-step scale factor) and reapply Kick 1 over the shortened interval while preserving all pairwise hydrodynamic impulses already accumulated.
 
 ### 11.3 Timestep Criteria
 
-Each particle's ideal timestep is the minimum of the applicable physical criteria (capped by the maximum timestep, snapped to the nearest power of 2 below the maximum dynamical timestep factor $\times G^{-1/2}$):
+Each particle's ideal timestep is the minimum of the applicable physical criteria (capped by the base dynamical step, snapped to the nearest power of 2 below the maximum dynamical timestep factor $\times G^{-1/2}$):
 
 **Gravitational:**
 $$\Delta t_\mathrm{grav} = \sqrt{\frac{2\,\eta\,\varepsilon_i}{|\mathbf{a}_\mathrm{grav}|}}, \qquad \eta = 0.01,$$
@@ -547,13 +554,16 @@ $$\Delta t_\mathrm{grav} = \sqrt{\frac{2\,\eta\,\varepsilon_i}{|\mathbf{a}_\math
 where $\varepsilon_i$ is the particle's softening length.
 
 **CFL (hydro):**
-$$\Delta t_\mathrm{CFL} = C_\mathrm{CFL}\,\frac{h_i}{v_{\mathrm{sig},\max,i}}, \qquad C_\mathrm{CFL} = 0.3,$$
+$$\Delta t_\mathrm{CFL} = C_\mathrm{CFL}\,\frac{h_i}{\max(v_{\mathrm{sig},\max,i},\; 2c_{s,i})}, \qquad C_\mathrm{CFL} = 0.3,$$
 
-where the pairwise signal velocity is
+where $c_{s,i}$ is the post-cooling/post-feedback sound speed (including any staged SNII heating preview), the pairwise signal velocity is
 
 $$v_{\mathrm{sig},ij} = c_i + c_j - \min\!\left(0,\; \hat{\mathbf{r}}_{ij}\cdot(\mathbf{v}_j - \mathbf{v}_i)\right),$$
 
-and $v_{\mathrm{sig},\max,i}$ is the maximum over all interacting neighbors.
+and $v_{\mathrm{sig},\max,i}$ is the maximum over all interacting neighbors. Including $2c_{s,i}$ ensures rapid heating from shocks, UV photoheating, or supernovae immediately shrinks the timestep under both global and individual block stepping.
+
+**Stellar feedback horizon:**
+For unexploded star particles when SNII feedback is enabled, the timestep is additionally bounded by $\max(t_\mathrm{birth} + t_\mathrm{SN} - t,\; 0.05\,t_\mathrm{SN})$, preventing stars in low-acceleration halo cores from sleeping far past $t_\mathrm{SN}$.
 
 **Expansion:**
 $$\Delta t_\mathrm{exp} \leq \frac{0.01}{H(a)},$$
@@ -594,7 +604,7 @@ The Evrard (1988) collapse test initializes a cold sphere of gas (radius $R = 0.
 
 ### 12.6 Zel'dovich Pancake
 
-The 1D cosmological Zel'dovich (1970) pancake test evolves a sinusoidal perturbation collapsing at caustic redshift $z_c = 1$ in a periodic Einstein-de Sitter box from initial scale factor $a_i$. The analytic shell-crossing epoch is reproduced within the limits of the 1D resolution, the post-collapse density profile follows the expected caustic cusp, and the pre-collapse velocity field agrees with the linear theory prediction $v(q, a) = -a H(a) f(a) D_1(a)\,\partial\Phi/\partial q$.
+The 1D cosmological Zel'dovich (1970) pancake test evolves a single sinusoidal perturbation collapsing at caustic redshift $z_c = 1$ in a periodic Einstein-de Sitter box ($\Omega_m = 1$, $\Omega_\Lambda = 0$) from initial scale factor $a_i$, with the gas carrying the full critical matter density ($\bar{\rho}^\mathrm{code} = 1$). The analytic shell-crossing epoch is reproduced within the limits of the 1D resolution, the post-collapse density profile follows the expected caustic shocks, and the pre-collapse velocity field agrees with the linear theory prediction $v(q, a) = -a H(a) f(a) D_1(a)\,\partial\Phi/\partial q$.
 
 
 
@@ -639,10 +649,11 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 
 | Section | Parameter | Default | Description |
 | --- | --- | --- | --- |
-| `[domain]` | `box_size_mpc` | `96.0` | Comoving box side length (Mpc) |
-| `[domain]` | `mesh_size_1d` | `64` | PM grid dimension $N_\mathrm{grid}$ |
-| `[domain]` | `num_dm_particles_1d` | `64` | DM particles per dimension |
-| `[domain]` | `num_gas_particles_1d` | `64` | Gas particles per dimension |
+| `[domain]` | `box_size_mpc` | `96.0` | Comoving base-cube side length $L_\mathrm{box}$ (Mpc) |
+| `[domain]` | `domain_size_x_factor` | `1` | Integer $x$-axis domain replication factor $K \ge 1$ |
+| `[domain]` | `mesh_size_1d` | `64` | Base PM grid dimension $N_\mathrm{grid}$ |
+| `[domain]` | `num_dm_particles_1d` | `64` | Base DM particles per dimension |
+| `[domain]` | `num_gas_particles_1d` | `64` | Base gas particles per dimension |
 | `[cosmology]` | `omega_m` | `0.3` | Matter density parameter |
 | `[cosmology]` | `omega_baryon` | `0.045` | Baryon density parameter |
 | `[cosmology]` | `omega_lambda` | `0.7` | Dark energy density parameter |
@@ -650,7 +661,10 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 | `[cosmology]` | `sigma_8` | `0.81` | Power spectrum normalization |
 | `[cosmology]` | `spectral_index` | `0.96` | Spectral index $n_s$ |
 | `[time]` | `a_start` | `0.02` | Starting scale factor |
-| `[time]` | `a_end` | `1.0` | Final scale factor |
+| `[time]` | `a_end` | `1.0` | Final scale factor (or final time if non-expanding) |
+| `[time]` | `individual_particle_time` | `false` | Enable hierarchical block timesteps |
+| `[time]` | `hydro_courant_factor` | `0.3` | CFL coefficient |
+| `[time]` | `gravity_accuracy_eta` | `0.01` | Gravity timestep accuracy $\eta$ |
 | `[gravity]` | `comoving_softening_factor` | `0.033` | Softening as fraction of $\bar{d}$ |
 | `[gravity]` | `pm_smoothing_cells` | `1.25` | PM smoothing in cells |
 | `[gravity]` | `cutoff_radius_factor` | `4.5` | Short-range tree cutoff in units of $r_s$ |
@@ -660,20 +674,25 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 | `[hydro]` | `target_neighbors` | `32.0` | Target neighbor count $N_\mathrm{ngb}$ |
 | `[hydro]` | `enable_metal_diffusion` | `true` | Enable Smagorinsky turbulent metal diffusion |
 | `[hydro]` | `metal_diffusion_coeff` | `0.05` | Turbulent diffusion constant $C_\mathrm{diff}$ |
-| `[time]` | `hydro_courant_factor` | `0.3` | CFL coefficient |
-| `[time]` | `gravity_accuracy_eta` | `0.01` | Gravity timestep accuracy $\eta$ |
 | `[thermodynamics]` | `gamma` | `5/3` | Adiabatic index |
+| `[thermodynamics]` | `temp_floor_k` | `2.73` | Baseline physical temperature floor $T_\mathrm{floor}$ (K) |
 | `[thermodynamics]` | `dual_energy_threshold` | `0.001` | DEF truncation threshold $\alpha_\mathrm{DEF}$ |
-| `[thermodynamics]` | `use_effective_eos` | `false` | Enable polytropic eEOS pressure floor |
+| `[thermodynamics]` | `entropy_switch_alpha_kin` | `0.0` | Kinetic entropy-switch threshold $\alpha_\mathrm{kin}$ ($0$ = off) |
+| `[thermodynamics]` | `entropy_switch_alpha_grav` | `0.0` | Gravitational entropy-switch threshold $\alpha_\mathrm{grav}$ ($0$ = off) |
+| `[thermodynamics]` | `use_effective_eos` | `false` | Enable polytropic eEOS thermodynamic floor |
 | `[thermodynamics]` | `eos_gamma` | `4/3` | eEOS polytropic index $\gamma_\mathrm{eff}$ |
 | `[thermodynamics]` | `eos_temp_k` | `10000.0` | eEOS normalization temperature $T_{\mathrm{eos},0}$ (K) |
 | `[stars]` | `enable_star_formation` | `false` | Enable stochastic Schmidt-law star formation |
 | `[stars]` | `sf_density_threshold_cgs` | `0.1` | SF physical density threshold $n_{H,\mathrm{sf}}$ ($\mathrm{cm}^{-3}$) |
+| `[stars]` | `sf_max_temp_k` | `15000.0` | SF fixed temperature ceiling $T_{\max,\mathrm{sf}}$ (K) |
+| `[stars]` | `sf_eos_temp_margin_dex` | `0.5` | SF max $\log_{10}(T/T_\mathrm{eos})$ margin when eEOS is active |
 | `[stars]` | `sf_efficiency` | `0.05` | SF efficiency per dynamical time $c_*$ |
 | `[stars]` | `enable_sn_feedback` | `false` | Enable stochastic thermal SNII feedback |
 | `[stars]` | `sn_delta_t_k` | `3.16e7` | SNII heating jump $\Delta T$ ($10^{7.5}\;\mathrm{K}$) |
-| `[stars]` | `sn_metal_yield` | `0.025` | Effective SNII net metal yield $y_\mathrm{SNII}$ |
-| `[output]` | `save_hdf5_every_delta_a` | `0.005` | Snapshot cadence |
+| `[stars]` | `sn_metal_yield` | `0.025` | Net Chabrier-IMF SNII metal yield $y_\mathrm{SNII}$ |
+| `[stars]` | `enable_stellar_mass_return` | `false` | Enable continuous Chabrier-IMF stellar mass return |
+| `[stars]` | `agb_metal_yield` | `0.01` | Post-SNII AGB/Type Ia metal yield $y_\mathrm{AGB}$ |
+| `[output]` | `save_hdf5_every_delta_a` | `0.005` | Snapshot cadence ($\Delta a$, or $\Delta t$ if non-expanding) |
 
 
 ## References

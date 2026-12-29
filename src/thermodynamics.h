@@ -15,8 +15,8 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
                                  double a, uint64_t ti_dt);
 
 void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
-                                  double ke_spec, double grav_work,
-                                  double drag_work, double dt,
+                                  double ke_spec, double prov_ke_spec,
+                                  double grav_work, double drag_work, double dt,
                                   double expansion_factor, double a,
                                   const Config& config, bool is_kick1,
                                   KickWork& work);

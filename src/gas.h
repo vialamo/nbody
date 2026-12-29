@@ -80,6 +80,13 @@ class GasParticleSystem : public ParticleBase {
     std::vector<double> snap_u;
     std::vector<double> snap_total_energy;
 
+    std::vector<double> hydro_kick1_dv_x;
+    std::vector<double> hydro_kick1_dv_y;
+    std::vector<double> hydro_kick1_dv_z;
+
+    std::vector<double> pending_sn_energy;
+    uint64_t ti_pending_wakeup = std::numeric_limits<uint64_t>::max();
+
     double min_h_cap = 0.0;
 
     std::vector<uint64_t> id;

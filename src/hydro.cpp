@@ -494,14 +494,13 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
 void step(GasParticleSystem& gas, const Config& config, double a,
           uint64_t ti_dt) {
     double a_hydro = a;
-    if (config.expanding_universe && ti_dt > 0 &&
-        gas.ti_global_time >= ti_dt) {
+    if (config.expanding_universe && ti_dt > 0 && gas.ti_global_time >= ti_dt) {
         const double t_sub_mid = (static_cast<double>(gas.ti_global_time) -
                                   0.5 * static_cast<double>(ti_dt)) *
                                  config.timebase_to_float;
         a_hydro = Cosmology::get_scale_factor(t_sub_mid, config);
     }
-    
+
     Thermodynamics::predict_primitive_variables(gas, config, a_hydro, ti_dt);
     compute_gradients(gas, config);
     compute_forces(gas, config, a_hydro);

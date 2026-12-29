@@ -118,25 +118,18 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
         for (size_t i = 0; i < gas.num_particles; ++i) {
             const uint8_t active = gas.is_active[i];
             const uint64_t step_ti = gas.ti_step[i];
-            const uint64_t ti_start = (gas.ti_end[i] >= step_ti)
-                                          ? (gas.ti_end[i] - step_ti)
-                                          : 0ULL;
+            const uint64_t ti_start =
+                (gas.ti_end[i] >= step_ti) ? (gas.ti_end[i] - step_ti) : 0ULL;
             const uint64_t ti_elapsed = (gas.ti_global_time > ti_start)
                                             ? (gas.ti_global_time - ti_start)
                                             : 0ULL;
 
             const double dt_elapsed = static_cast<double>(ti_elapsed) * tb;
-            const double half_dt_step =
-                0.5 * static_cast<double>(step_ti) * tb;
+            const double half_dt_step = 0.5 * static_cast<double>(step_ti) * tb;
 
-            // Active particles predict to their own step midpoint t_mid;
-            // sleeping particles predict to the current sub-step midpoint
-            const double dt_pred_hydro =
-                active ? half_dt_step
-                       : std::max(0.0, dt_elapsed - half_dt_sub);
-
-            // gas.vel_* already includes +half_dt_step of gravity from Kick 1
-            const double dt_pred_grav = dt_pred_hydro - half_dt_step;
+            const double dt_pred =
+                active ? half_dt_step : std::max(0.0, dt_elapsed - half_dt_sub);
+            const double dt_shift = dt_pred - half_dt_step;
 
             if (step_ti != cached_step || ti_start != cached_start ||
                 active != cached_active) {
@@ -147,27 +140,29 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
                 if (config.expanding_universe && step_ti > 0) {
                     const double t_start = static_cast<double>(ti_start) * tb;
                     const double t_mid = t_start + half_dt_step;
-                    const double t_pred = t_start + dt_pred_hydro;
-
-                    const double a_start =
-                        Cosmology::get_scale_factor(t_start, config);
-                    const double a_mid =
-                        Cosmology::get_scale_factor(t_mid, config);
-                    const double a_pred =
-                        active ? a_mid
-                               : Cosmology::get_scale_factor(t_pred, config);
-
-                    cached_a_pred = a_pred;
-
-                    const double ratio_start_pred =
-                        (a_pred > 0.0) ? (a_start / a_pred) : 1.0;
-                    cached_accel_drag_from_start =
-                        ratio_start_pred * ratio_start_pred;
 
                     if (active) {
+                        cached_a_pred =
+                            Cosmology::get_scale_factor(t_mid, config);
                         cached_vel_drag_from_mid = 1.0;
+                        cached_accel_drag_from_start = 1.0;
                         cached_exp_rescale = 1.0;
                     } else {
+                        const double t_pred = t_start + dt_pred;
+                        const double a_start =
+                            Cosmology::get_scale_factor(t_start, config);
+                        const double a_mid =
+                            Cosmology::get_scale_factor(t_mid, config);
+                        const double a_pred =
+                            Cosmology::get_scale_factor(t_pred, config);
+
+                        cached_a_pred = a_pred;
+
+                        const double ratio_start_pred =
+                            (a_pred > 0.0) ? (a_start / a_pred) : 1.0;
+                        cached_accel_drag_from_start =
+                            ratio_start_pred * ratio_start_pred;
+
                         const double ratio_mid_pred =
                             (a_pred > 0.0) ? (a_mid / a_pred) : 1.0;
                         cached_vel_drag_from_mid =
@@ -183,24 +178,24 @@ void predict_primitive_variables(GasParticleSystem& gas, const Config& config,
                 }
             }
 
-            gas.vel_x_pred[i] =
-                cached_vel_drag_from_mid * gas.vel_x[i] +
-                cached_accel_drag_from_start *
-                    (gas.acc_x[i] * dt_pred_grav +
-                     gas.hydro_acc_x[i] * dt_pred_hydro);
-            gas.vel_y_pred[i] =
-                cached_vel_drag_from_mid * gas.vel_y[i] +
-                cached_accel_drag_from_start *
-                    (gas.acc_y[i] * dt_pred_grav +
-                     gas.hydro_acc_y[i] * dt_pred_hydro);
-            gas.vel_z_pred[i] =
-                cached_vel_drag_from_mid * gas.vel_z[i] +
-                cached_accel_drag_from_start *
-                    (gas.acc_z[i] * dt_pred_grav +
-                     gas.hydro_acc_z[i] * dt_pred_hydro);
+            if (active) {
+                gas.vel_x_pred[i] = gas.vel_x[i];
+                gas.vel_y_pred[i] = gas.vel_y[i];
+                gas.vel_z_pred[i] = gas.vel_z[i];
+            } else {
+                const double shift_scale =
+                    cached_accel_drag_from_start * dt_shift;
+                gas.vel_x_pred[i] =
+                    cached_vel_drag_from_mid * gas.vel_x[i] +
+                    (gas.acc_x[i] + gas.hydro_acc_x[i]) * shift_scale;
+                gas.vel_y_pred[i] =
+                    cached_vel_drag_from_mid * gas.vel_y[i] +
+                    (gas.acc_y[i] + gas.hydro_acc_y[i]) * shift_scale;
+                gas.vel_z_pred[i] =
+                    cached_vel_drag_from_mid * gas.vel_z[i] +
+                    (gas.acc_z[i] + gas.hydro_acc_z[i]) * shift_scale;
+            }
 
-            // Midpoint adiabatic pressure: geometric mean of pre-drift Kick-1
-            // pressure and post-drift adiabatic pressure (alpha_P = 1/2)
             const double p_start = gas.pressure[i];
             const double u_adia_end = gas.entropy[i] *
                                       std::pow(gas.rho[i], gamma_minus_1) /
@@ -232,8 +227,8 @@ double get_pressure_floor(double a, const Config& config) {
 }
 
 void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
-                                  double ke_spec, double grav_work,
-                                  double drag_work, double dt,
+                                  double ke_spec, double prov_ke_spec,
+                                  double grav_work, double drag_work, double dt,
                                   double expansion_factor, double a,
                                   const Config& config, bool is_kick1,
                                   KickWork& work) {
@@ -256,8 +251,8 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
         gas.u[i] = std::max(gas.u[i] - u_cooling, min_energy);
         gas.total_energy[i] = gas.u[i] + ke_spec;
     } else {
-        // Kick 2: arbitrate conservative total energy, explicit internal
-        // energy (Dual Energy), and optional adiabatic entropy fallback
+        // Kick 2: remove Kick 1's provisional KE offset (prov_ke_spec <= 0 in
+        // magnitude shift) and replace with conserved pairwise hydro_de
         const double u_post_hydro =
             std::max(gas.u[i] + gas.hydro_du[i], min_energy);
         double u_cooling = u_post_hydro * expansion_factor;
@@ -265,8 +260,9 @@ void kick_particle_thermodynamics(GasParticleSystem& gas, size_t i,
         double u_raw = std::max(u_post_hydro - u_cooling, min_energy);
         work.exp_work = -drag_work + (u_cooling * m);
 
-        double e_tot_post = gas.total_energy[i] + gas.hydro_de[i] +
-                            (grav_work / m) + (drag_work / m) - u_cooling;
+        double e_tot_post = gas.total_energy[i] + prov_ke_spec +
+                            gas.hydro_de[i] + (grav_work / m) +
+                            (drag_work / m) - u_cooling;
         e_tot_post = std::max(e_tot_post, min_energy);
 
         gas.hydro_du[i] = 0.0;
