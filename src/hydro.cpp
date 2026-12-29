@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "config.h"
+#include "cosmology.h"
 #include "debug_utils.h"
 #include "gas.h"
 #include "kernels.h"
@@ -140,13 +141,18 @@ void compute_gradients(GasParticleSystem& gas, const Config& config) {
                     if ((r2 < gas.h[i] * gas.h[i] ||
                          r2 < gas.h[j] * gas.h[j]) &&
                         r2 > MIN_R2_EPSILON) {
-                        double rel_vx = gas.vel_x[j] - gas.vel_x[i];
-                        double rel_vy = gas.vel_y[j] - gas.vel_y[i];
-                        double rel_vz = gas.vel_z[j] - gas.vel_z[i];
-                        double rel_v2 =
-                            rel_vx * rel_vx + rel_vy * rel_vy + rel_vz * rel_vz;
-                        local_max_rel_ke =
-                            std::max(local_max_rel_ke, 0.5 * rel_v2);
+                        if (config.entropy_switch_akin > 0.0) {
+                            const double dvx =
+                                system_data.vel_x[j] - system_data.vel_x[i];
+                            const double dvy =
+                                system_data.vel_y[j] - system_data.vel_y[i];
+                            const double dvz =
+                                system_data.vel_z[j] - system_data.vel_z[i];
+                            const double rel_v2 =
+                                dvx * dvx + dvy * dvy + dvz * dvz;
+                            local_max_rel_ke =
+                                std::max(local_max_rel_ke, 0.5 * rel_v2);
+                        }
                         if (r2 < gas.h[i] * gas.h[i]) {
                             neighbors.push_back({j, dx, dy, dz, std::sqrt(r2)});
                         }
@@ -487,9 +493,18 @@ void compute_forces(GasParticleSystem& gas, const Config& config, double a) {
 
 void step(GasParticleSystem& gas, const Config& config, double a,
           uint64_t ti_dt) {
-    Thermodynamics::predict_primitive_variables(gas, config, a, ti_dt);
+    double a_hydro = a;
+    if (config.expanding_universe && ti_dt > 0 &&
+        gas.ti_global_time >= ti_dt) {
+        const double t_sub_mid = (static_cast<double>(gas.ti_global_time) -
+                                  0.5 * static_cast<double>(ti_dt)) *
+                                 config.timebase_to_float;
+        a_hydro = Cosmology::get_scale_factor(t_sub_mid, config);
+    }
+    
+    Thermodynamics::predict_primitive_variables(gas, config, a_hydro, ti_dt);
     compute_gradients(gas, config);
-    compute_forces(gas, config, a);
+    compute_forces(gas, config, a_hydro);
 }
 
 double get_timestep(const GasParticleSystem& gas, const Config& config) {

@@ -97,31 +97,32 @@ inline KickResult apply_velocity_kicks(GasParticleSystem& gas, size_t i,
         res.drag_work = ke_new - ke_g;
         res.ke_spec = ke_new / m;
     } else {
-        // Kick 2: Hubble drag [t_mid, t_end] -> Gravity + Hydro at t_end
-        const double vx_d = vx_old * drag_factor;
-        const double vy_d = vy_old * drag_factor;
-        const double vz_d = vz_old * drag_factor;
-        const double ke_d = 0.5 * m * (vx_d * vx_d + vy_d * vy_d + vz_d * vz_d);
-        res.drag_work = ke_d - ke_old;
-
-        const double vx_g = vx_d + gas.acc_x[i] * dt;
-        const double vy_g = vy_d + gas.acc_y[i] * dt;
-        const double vz_g = vz_d + gas.acc_z[i] * dt;
-        const double ke_g = 0.5 * m * (vx_g * vx_g + vy_g * vy_g + vz_g * vz_g);
-        res.grav_work = ke_g - ke_d;
-
-        gas.vel_x[i] = vx_g + gas.hydro_dv_x[i];
-        gas.vel_y[i] = vy_g + gas.hydro_dv_y[i];
-        gas.vel_z[i] = vz_g + gas.hydro_dv_z[i];
+        // Kick 2: Hydro impulse at t_mid -> Hubble drag [t_mid, t_end] ->
+        // Gravity half-kick at t_end
+        const double vx_h = vx_old + gas.hydro_dv_x[i];
+        const double vy_h = vy_old + gas.hydro_dv_y[i];
+        const double vz_h = vz_old + gas.hydro_dv_z[i];
+        const double ke_h = 0.5 * m * (vx_h * vx_h + vy_h * vy_h + vz_h * vz_h);
 
         gas.hydro_dv_x[i] = 0.0;
         gas.hydro_dv_y[i] = 0.0;
         gas.hydro_dv_z[i] = 0.0;
 
+        const double vx_d = vx_h * drag_factor;
+        const double vy_d = vy_h * drag_factor;
+        const double vz_d = vz_h * drag_factor;
+        const double ke_d = 0.5 * m * (vx_d * vx_d + vy_d * vy_d + vz_d * vz_d);
+        res.drag_work = ke_d - ke_h;
+
+        gas.vel_x[i] = vx_d + gas.acc_x[i] * dt;
+        gas.vel_y[i] = vy_d + gas.acc_y[i] * dt;
+        gas.vel_z[i] = vz_d + gas.acc_z[i] * dt;
+
         const double ke_new =
             0.5 * m *
             (gas.vel_x[i] * gas.vel_x[i] + gas.vel_y[i] * gas.vel_y[i] +
              gas.vel_z[i] * gas.vel_z[i]);
+        res.grav_work = ke_new - ke_d;
         res.ke_spec = ke_new / m;
     }
 

@@ -110,8 +110,8 @@ struct Config {
                                   // primordial gas (76% H, 24% He)
     double temp_floor_k = 2.73;
     double dual_energy_threshold = 0.001;
-    double entropy_switch_akin = 0.001;
-    double entropy_switch_agrav = 0.001;
+    double entropy_switch_akin = 0.0;
+    double entropy_switch_agrav = 0.0;
     // Effective Equation of State (Schaye & Dalla Vecchia 2008 / PKDGRAV3)
     bool use_effective_eos = false;
     double eos_gamma = 4.0 / 3.0;  // Polytropic index (4/3=constant Jeans mass)
