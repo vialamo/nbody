@@ -1,19 +1,12 @@
 # A TreePM/MFM Cosmological Hydrodynamics Code with GPU Acceleration
 
-
 ## Overview
 
-This document describes a cosmological hydrodynamics code written in C++17, using OpenMP for CPU multithreading and GPU target offloading. It combines a hybrid TreePM gravity solver with a Meshless Finite Mass (MFM) hydrodynamics scheme. The code supports flat $\Lambda$CDM and Einstein-de Sitter cosmologies, hierarchical individual particle timesteps, tabulated radiative cooling, and subgrid models for dense gas and star formation and feedback. This document outlines the software architecture, numerical methods, configuration, and tests.
-
-
+This document describes a cosmological hydrodynamics code written in C++17, using OpenMP for CPU multithreading and GPU target offloading. It combines a hybrid TreePM gravity solver with a Meshless Finite Mass (MFM) hydrodynamics scheme. The code supports flat $\Lambda$CDM and Einstein-de Sitter cosmologies, hierarchical individual particle timesteps, tabulated radiative cooling, and subgrid models for star formation and feedback. This document outlines the software architecture, numerical methods, configuration, and tests.
 
 ## 1. Introduction
 
 The code has been developed as a testbed for evaluating alternative algorithms on heterogeneous hardware. We use a TreePM gravity split using a Barnes–Hut LBVH tree—a flat, cache-coherent tree structure (Lauterbach et al. 2009; Karras 2012)—combined with the MFM hydrodynamics scheme of Hopkins (2015). The code supports GPU execution of the LBVH construction and short-range TreePM gravity kernel via OpenMP, enabling portability across vendor GPU backends, as well as concurrent CPU hydrodynamics and GPU gravity execution.
-
-This document is organized as follows. Section 2 describes the overall code architecture. Section 3 covers the cosmological framework and unit system. Section 4 describes initial conditions generation. Sections 5 and 6 detail the gravity and LBVH tree solvers. Section 7 covers MFM hydrodynamics. Section 8 addresses thermodynamics, the dual-energy formalism, and the effective equation of state. Section 9 covers radiative cooling. Section 10 describes star formation, feedback, and metal enrichment. Section 11 describes the time integration scheme. Section 12 presents code validation tests. Section 13 discusses performance. Section 14 covers data output.
-
-
 
 ## 2. Code Architecture
 
@@ -59,8 +52,6 @@ while (a < a_end) {
 
 This corresponds to the Kick-Drift-Kick (KDK) operator-split scheme described in Section 11.
 
-
-
 ## 3. Cosmological Framework
 
 ### 3.1 Supported Cosmologies
@@ -93,23 +84,22 @@ is integrated analytically by scaling comoving velocities by $[a(t_0) / a(t_1)]^
 
 ### 3.3 Internal Unit System and Physical Conversions
 
-Internally, the simulation evolves in normalized code units anchored to a unit base cube of side length $L_\mathrm{base}^\mathrm{code} = 1$, base mass $M_\mathrm{base}^\mathrm{code} = 1$ (fixing the mean comoving matter density to $\bar{\rho}_m^\mathrm{code} = 1$), and code Hubble constant $H_0^\mathrm{code} = \frac{2}{3}\Omega_m^{-1/2}$. Under this normalization, the gravitational constant in code units is fixed to $G = 1/(6\pi)$. The computational domain may optionally be elongated along the $x$-axis by an integer replication factor $K \ge 1$ (`domain_size_x_factor`), yielding a domain of size $[K, 1, 1]$ in code units with total mass $K$ and $K\times$ the base mesh and particle counts while keeping $\bar{\rho}_m^\mathrm{code}$, spatial resolution, and all unit conversions invariant.
+Internally, the simulation evolves in normalized code units anchored to a unit cube of side length $L^\mathrm{code} = 1$, mass $M^\mathrm{code} = 1$ (fixing the mean comoving matter density to $\bar{\rho}_m^\mathrm{code} = 1$), and code Hubble constant $H_0^\mathrm{code} = \frac{2}{3}\Omega_m^{-1/2}$. Under this normalization, the gravitational constant in code units is fixed to $G = 1/(6\pi)$.
 
-To interface with physical quantities (such as the initial power spectrum, radiative cooling tables, temperature floor, and snapshot metadata), the user specifies the physical base-cube side length at $a=1$ via the configuration parameter $L_\mathrm{box}$ (`box_size_mpc`). This defines the physical equivalence of $1.0$ code unit:
+To interface with physical quantities (such as the initial power spectrum, radiative cooling tables, temperature floor, and snapshot metadata), the user specifies the physical cube side length at $a=1$ via the configuration parameter $L_\mathrm{box}$. This defines the physical equivalence of $1.0$ code unit:
 
-| Quantity | Physical equivalence of $1.0$ code unit |
-| --- | --- |
-| Length | $U_L = L_\mathrm{box}$ (comoving Mpc, i.e., physical Mpc at $a=1$) |
-| Time | $U_t = H_0^\mathrm{code} / H_0^\mathrm{phys}$ (Gyr) |
-| Mass | $U_M = \rho_\mathrm{crit}\,\Omega_m\,L_\mathrm{box}^3$ ($M_\odot$) |
+| Quantity | Physical equivalence of $1.0$ code unit                                                                         |
+| -------- | --------------------------------------------------------------------------------------------------------------- |
+| Length   | $U_L = L_\mathrm{box}$ (comoving Mpc, i.e., physical Mpc at $a=1$)                                              |
+| Time     | $U_t = H_0^\mathrm{code} / H_0^\mathrm{phys}$ (Gyr)                                                             |
+| Mass     | $U_M = \rho_{\mathrm{crit},0}\,\Omega_m\,L_\mathrm{box}^3$ ($M_\odot$)                                          |
 | Velocity | $U_v = U_L / U_t = 150\, h_{100}\sqrt{\Omega_m}\,(L_\mathrm{box}/\mathrm{Mpc})\;\mathrm{km\,s^{-1}}$ (comoving) |
 
-Physical temperatures are recovered from the comoving code specific internal energy $u_\mathrm{code}$ via
+where $\rho_{\mathrm{crit},0} = 3 H_0^2 / (8\pi G) \approx 2.775 \times 10^{11}\,h_{100}^2\;M_\odot\,\mathrm{Mpc}^{-3}$ is the present-day critical density. Physical temperatures are recovered from the comoving code specific internal energy $u_\mathrm{code}$ via
 
 $$T = a^2\, u_\mathrm{code}\, U_v^2\, (\gamma - 1)\,\frac{\mu\, m_p}{k_B},$$
 
 where $\mu = 1.22$ is the mean molecular weight for a neutral primordial H/He plasma (76% H, 24% He), $m_p$ is the proton mass, and $k_B$ is the Boltzmann constant.
-
 
 ## 4. Initial Conditions
 
@@ -133,11 +123,11 @@ where $W(x) = 3(\sin x - x\cos x)/x^3$ is the spherical top-hat window function.
 
 ### 4.2 First- and Second-Order Growth Factors
 
-The linear growth suppression factor $g(\Omega_m, \Omega_\Lambda) \equiv D_1(a)/a$ is evaluated using the Carroll, Press & Turner (1992) fitting formula:
+The linear growth suppression factor relative to an Einstein–de Sitter universe is evaluated using the Carroll, Press & Turner (1992) fitting formula:
 
 $$g(\Omega_m, \Omega_\Lambda) \approx \frac{5\Omega_m}{2}\left[\Omega_m^{4/7} - \Omega_\Lambda + \left(1+\frac{\Omega_m}{2}\right)\left(1+\frac{\Omega_\Lambda}{70}\right)\right]^{-1}.$$
 
-From the Friedmann equation, $E^2(a) \equiv H^2(a)/H_0^2 = \Omega_{m,0} a^{-3} + \Omega_{k,0} a^{-2} + \Omega_{\Lambda,0}$ (with $\Omega_{k,0} = 1 - \Omega_{m,0} - \Omega_{\Lambda,0}$), giving the epoch-dependent density parameters $\Omega_m(a) = \Omega_{m,0} a^{-3} / E^2(a)$ and $\Omega_\Lambda(a) = \Omega_{\Lambda,0} / E^2(a)$. Evaluating $g$ at $a = a_\mathrm{start}$ and $a = 1$ yields the normalized linear growth factor $D_1(a)$ and, via the Bouchet et al. (1995) fit, the second-order growth factor $D_2(a)$:
+From the Friedmann equation, the dimensionless Hubble parameter $E^2(a) \equiv H^2(a)/H_0^2 = \Omega_{m,0} a^{-3} + \Omega_{k,0} a^{-2} + \Omega_{\Lambda,0}$ (with $\Omega_{k,0} = 1 - \Omega_{m,0} - \Omega_{\Lambda,0}$), giving the epoch-dependent density parameters $\Omega_m(a) = \Omega_{m,0} a^{-3} / E^2(a)$ and $\Omega_\Lambda(a) = \Omega_{\Lambda,0} / E^2(a)$. Evaluating $g$ at $a = a_\mathrm{start}$ and $a = 1$ yields the normalized linear growth factor $D_1(a)$ and, via the Bouchet et al. (1995) fit, the second-order growth factor $D_2(a)$:
 
 $$D_1(a) = a\,\frac{g(\Omega_m(a), \Omega_\Lambda(a))}{g(\Omega_{m,0}, \Omega_{\Lambda,0})}, \qquad D_2(a) = \frac{3}{7}\,D_1^2(a)\,\Omega_m(a)^{-1/143}.$$
 
@@ -161,7 +151,7 @@ $$s_2(\mathbf{q}) = \left(\phi^{(1)}_{,xx}\phi^{(1)}_{,yy} + \phi^{(1)}_{,xx}\ph
 
 where $\phi^{(1)}_{,\alpha\beta} \equiv \partial^2 \phi^{(1)} / \partial q_\alpha \partial q_\beta$.
 
-**Spectral pipeline.** First, a Gaussian white-noise field is generated in real space on the $M^3$ mesh, transformed to Fourier space via an FFT, normalized by $1/M^3$, and scaled by $\sqrt{P(k)}$ to form $\tilde{\phi}^{(1)}(\mathbf{k})$. Modes on the Nyquist planes (the highest-frequency grid boundaries) are zeroed so that spatial derivatives preserve conjugate symmetry, $\tilde{f}(-\mathbf{k}) = \tilde{f}^*(\mathbf{k})$, ensuring real inverse transforms.
+**Spectral pipeline.** First, a Gaussian white-noise field is generated in real space on the $M^3$ mesh, transformed to Fourier space via an FFT, normalized by $1/M^3$, and scaled by $\sqrt{P(k)}$ to form $\tilde{\delta}_{1,0}(\mathbf{k})$, and divided by $-k²$ (with the $\mathbf{k}=0$ mode zeroed) to obtain $\tilde{\phi}^{(1)}(\mathbf{k})$. Modes on the Nyquist planes (the highest-frequency grid boundaries) are zeroed so that spatial derivatives preserve conjugate symmetry, $\tilde{f}(-\mathbf{k}) = \tilde{f}^*(\mathbf{k})$, ensuring real inverse transforms.
 
 Next, the six symmetric Hessian components $-k_\alpha k_\beta \tilde{\phi}^{(1)}(\mathbf{k})$ are transformed to real space to form $s_2(\mathbf{q})$. Because multiplying two fields creates sum frequencies above the grid limit that would otherwise wrap around onto lower frequencies (*quadratic aliasing*), the Hessian modes are embedded into a temporary, zero-padded mesh $3/2$ times larger per axis (*Orszag $3/2$ de-aliasing*). After accumulating $s_2(\mathbf{q})$ on this finer grid and transforming back, only the original $M^3$ frequency band is retained—discarding the outer padding band—to solve $\tilde{\phi}^{(2)}(\mathbf{k}) = -\tilde{s}_2(\mathbf{k})/k^2$.
 
@@ -170,7 +160,6 @@ Finally, the first and second-order potentials are combined into total displacem
 $$\tilde{\phi}_\mathrm{disp}(\mathbf{k}) = \frac{D_1 \tilde{\phi}^{(1)}(\mathbf{k}) + D_2 \tilde{\phi}^{(2)}(\mathbf{k})}{W_\mathrm{CIC}(\mathbf{k})}, \qquad \tilde{\phi}_\mathrm{vel}(\mathbf{k}) = \frac{f_1 D_1 \tilde{\phi}^{(1)}(\mathbf{k}) + f_2 D_2 \tilde{\phi}^{(2)}(\mathbf{k})}{W_\mathrm{CIC}(\mathbf{k})},$$
 
 applying the CIC interpolation deconvolution ($W_\mathrm{CIC} = \mathrm{sinc}^2$ per axis) after $s_2(\mathbf{q})$ is formed. Finally, multiplying by $-i\mathbf{k}$ and inverse-transforming yields the six real-space displacement and velocity-displacement grids, which are trilinearly interpolated (CIC) to the unperturbed particle coordinates.
-
 
 ## 5. Gravity Solver
 
@@ -211,7 +200,7 @@ The short-range tree force provides the near-field gravity missing from the PM m
 
 $$\mathbf{F}_{ij}^\mathrm{PP} = -G_\mathrm{com}\, m_i m_j\, \frac{\partial \phi_\mathrm{soft}(r, \varepsilon)}{\partial r}\, f_\mathrm{taper}(r)\,\hat{\mathbf{r}}_{ij},$$
 
-where $G_\mathrm{com} = G / a^3$, $\partial \phi_\mathrm{soft}/\partial r$ is the cubic-spline softened force derivative (Section 5.4), and the complementary error-function force taper is
+where $G_\mathrm{com} = G / a^3$, $\phi_\mathrm{soft}(r, \varepsilon)$ is the unit-mass softened gravitational potential kernel (equal to $-1/r$ for $r \ge \varepsilon$, Section 5.4), and the complementary error-function force taper is
 
 $$f_\mathrm{taper}(r) = \mathrm{erfc}\!\left(\frac{r}{2r_s}\right) + \frac{r}{\sqrt{\pi}\,r_s}\exp\!\left(-\frac{r^2}{4r_s^2}\right).$$
 
@@ -231,7 +220,7 @@ $$\varepsilon_\mathrm{base} = f_\varepsilon\,\bar{d},$$
 
 where $\bar{d} = 1 / N_\mathrm{part,1D}$ is the mean inter-particle spacing in code units and $f_\varepsilon = 0.033$. For scale factors $a > a_\mathrm{cap}$ (configurable), the comoving softening is scaled as $\varepsilon(a) = \varepsilon_\mathrm{base}(a_\mathrm{cap}/a)$ so that the physical softening remains constant, following the convention of Springel (2005).
 
-The softened gravitational force uses the $1h$-support cubic-spline kernel derivative (Price & Monaghan 2007):
+The softened gravitational potential uses the $1h$-support cubic-spline kernel derivative (Price & Monaghan 2007):
 
 $$\frac{\partial \phi(r, \varepsilon)}{\partial r} = \frac{1}{\varepsilon^2} \begin{cases} \frac{32}{3}q - \frac{192}{5}q^3 + 32q^4, & 0 \le q < \frac{1}{2}, \\ -\frac{1}{15q^2} + \frac{64}{3}q - 48q^2 + \frac{192}{5}q^3 - \frac{32}{3}q^4, & \frac{1}{2} \le q < 1, \\ \frac{1}{q^2}, & q \ge 1, \end{cases}$$
 
@@ -243,7 +232,7 @@ Adaptive gravitational softening can be enabled independently for gas and dark m
 
 $$\varepsilon_i = \mathrm{clamp}(h_i,\; \varepsilon_{\min},\; \varepsilon_{\max}),$$
 
-where $\varepsilon_{\min} = \varepsilon(a)$ and $\varepsilon_{\max} = r_\mathrm{cut}$ when the PM solver is active (unbounded otherwise). Whenever at least one particle in an interacting pair uses adaptive softening, the softened force derivative is symmetrized as $\frac{1}{2}[\phi'(r, \varepsilon_i) + \phi'(r, \varepsilon_j)]$.
+where $\varepsilon_{\min} = \varepsilon(a)$ and $\varepsilon_{\max} = r_\mathrm{cut}$ when the PM solver is active (unbounded otherwise). Whenever at least one particle in an interacting pair uses adaptive softening, the softened potential derivative is symmetrized as $\frac{1}{2}[\phi'(r, \varepsilon_i) + \phi'(r, \varepsilon_j)]$.
 
 To conserve energy when softening lengths vary in space and time, we include the Price & Monaghan (2007) $\nabla h$ correction term for particles with $\varepsilon_{\min} < h_i < \varepsilon_{\max}$. In a first pass, each adaptive particle accumulates
 
@@ -253,7 +242,7 @@ over all neighboring particles (of any species) within $h_i$, where
 
 $$\Omega_i = 1 + \frac{h_i}{3\rho_i}\sum_j m_j \frac{\partial W(r_{ij}, h_i)}{\partial h_i}$$
 
-is the standard $\nabla h$ correction factor (clamped to $[0.25, 10.0]$). In the force pass, the symmetric correction acceleration
+is the standard $\nabla h$ correction factor, and $W(r, h)$ is the normalized $1h$-support 3D cubic-spline smoothing kernel defined in Section 7.1 (the smeared mass-density profile whose Poisson solution yields $\phi_\mathrm{soft}$). In the force pass, the symmetric correction acceleration
 
 $$\mathbf{a}_i^\mathrm{corr} = -\frac{G_\mathrm{com}}{2 m_i} \sum_j \left(m_i \xi_i \frac{\partial W(r_{ij}, \varepsilon_i)}{\partial r} + m_j \xi_j \frac{\partial W(r_{ij}, \varepsilon_j)}{\partial r}\right)\hat{\mathbf{r}}_{ij}$$
 
@@ -282,6 +271,7 @@ $$z_i = \mathrm{morton3D}(x_i^{(1)}, x_i^{(2)}, x_i^{(3)}) \in [0, 2^{63}).$$
 During short-range neighbor searches, the tree traversal uses a fixed-size per-thread private stack (size 128) and an exact periodic minimum-distance AABB test. Two traversal modes are supported:
 
 * **Exact range search** (hydrodynamics, DM density/$h$, and adaptive softening $\xi_i$): prunes nodes outside the search radius and visits all intersecting leaves directly.
+
 * **Barnes–Hut tree walk** (short-range TreePM gravity): prunes nodes outside $r_\mathrm{cut}$, and approximates an internal node of maximum AABB side length $s$ as a monopole if both
 
   $$\frac{s}{d} < \theta \qquad \text{and} \qquad d_\mathrm{box} > \max(\varepsilon_i,\; \varepsilon_{\max,\mathrm{node}}),$$
@@ -310,7 +300,7 @@ For each particle $i$, the volume-weighted least-squares gradient matrix is cons
 
 $$E_{\alpha\beta}^{(i)} = \sum_{j \neq i} V_j \left(x_j^\alpha - x_i^\alpha\right)\left(x_j^\beta - x_i^\beta\right) W(r_{ij}, h_i),$$
 
-where $V_j = m_j/\rho_j$ is the effective particle volume. The inverse $\mathbf{B}_i = \mathbf{E}_i^{-1}$ is computed directly for each $3\times 3$ matrix, and its condition number is evaluated as $\kappa_i = \frac{1}{3}\|\mathbf{E}_i\|_F\|\mathbf{B}_i\|_F$ (an optional Tikhonov-regularized eigendecomposition pseudoinverse is also available). If $\mathbf{E}_i$ is singular or $\kappa_i$ exceeds the maximum allowed condition number (default $5.0$), particle $i$ is flagged as ill-conditioned and face reconstructions involving particle $i$ drop to piecewise-constant states (Section 7.4). For well-conditioned particles, the gradient of any primitive scalar $\phi \in \{\rho, P, v_x, v_y, v_z\}$ at particle $i$ is
+where $V_j = m_j/\rho_j$ is the effective particle volume. The inverse $\mathbf{B}_i = \mathbf{E}_i^{-1}$ is computed directly for each $3\times 3$ matrix, and its condition number is evaluated as $\kappa_i = \frac{1}{3}\|\mathbf{E}_i\|_F\|\mathbf{B}_i\|_F$. If $\mathbf{E}_i$ is singular or $\kappa_i$ exceeds the maximum allowed condition number (default $5.0$), particle $i$ is flagged as ill-conditioned and face reconstructions involving particle $i$ drop to piecewise-constant states (Section 7.4). For well-conditioned particles, the gradient of any primitive scalar $\phi \in \{\rho, P, v_x, v_y, v_z\}$ at particle $i$ is
 
 $$(\nabla\phi)_i = \mathbf{B}_i \sum_{j \neq i} V_j (\phi_j - \phi_i)\, \mathbf{x}_{ij}\, W(r_{ij}, h_i),$$
 
@@ -406,7 +396,6 @@ $$|\Delta M_{Z,ij}| \le 0.25\,\frac{m_i m_j}{m_i + m_j}\,|Z_j - Z_i|.$$
 
 Adding $+\Delta M_{Z,ij}$ to particle $i$ and $-\Delta M_{Z,ij}$ to particle $j$ conserves total metal mass to machine precision. Accumulated impulses are applied to $Z_i$ during Kick 2 and clamped to $[0, 1]$.
 
-
 ## 8. Thermodynamics and Dual-Energy Formalism
 
 ### 8.1 Energy Arbitration
@@ -445,7 +434,6 @@ Rather than acting solely as a momentum-flux pressure override, the combined flo
 $$u_\mathrm{floor,eff}(\rho, a) = \max\!\left(u_\mathrm{CMB}(a),\; u_\mathrm{eos}(\rho, a)\right)$$
 
 is enforced as a true thermodynamic lower bound ($u_i \ge u_\mathrm{floor,eff}$) during initialization, midpoint primitive prediction, thermodynamic kicks, implicit radiative cooling (Section 9.2), and stellar mass-return mixing (Section 10.3), as well as on reconstructed and first-order fallback Riemann face pressures. This keeps $u_i$, $P_i = (\gamma - 1)\rho_i u_i$, $A_i$, Riemann $P\,dV$ work, and CFL sound speeds mutually consistent while allowing shock- or supernova-heated gas ($u_i > u_\mathrm{eos}$) to evolve freely above the polytrope. Any subgrid thermal energy added when gas settles onto the floor is tracked in the global energy budget.
-
 
 ## 9. Radiative Cooling
 
@@ -524,7 +512,6 @@ $$Z_j' = \mathrm{clamp}\!\left(\frac{m_j Z_j + w_j \Delta M_{Z,\mathrm{tot}}}{m_
 
 coupling immediately to tabulated metal-line cooling (Section 9.1) and subgrid turbulent diffusion (Section 7.8).
 
-
 ## 11. Time Integration
 
 ### 11.1 Kick-Drift-Kick Leapfrog
@@ -570,8 +557,6 @@ $$\Delta t_\mathrm{exp} \leq \frac{0.01}{H(a)},$$
 
 preventing the timestep from exceeding $1\%$ of the Hubble time. Because radiative cooling is integrated implicitly, no explicit cooling timestep limiter is required.
 
-
-
 ## 12. Code Tests
 
 ### 12.1 Sod Shock Tube
@@ -606,8 +591,6 @@ The Evrard (1988) collapse test initializes a cold sphere of gas (radius $R = 0.
 
 The 1D cosmological Zel'dovich (1970) pancake test evolves a single sinusoidal perturbation collapsing at caustic redshift $z_c = 1$ in a periodic Einstein-de Sitter box ($\Omega_m = 1$, $\Omega_\Lambda = 0$) from initial scale factor $a_i$, with the gas carrying the full critical matter density ($\bar{\rho}^\mathrm{code} = 1$). The analytic shell-crossing epoch is reproduced within the limits of the 1D resolution, the post-collapse density profile follows the expected caustic shocks, and the pre-collapse velocity field agrees with the linear theory prediction $v(q, a) = -a H(a) f(a) D_1(a)\,\partial\Phi/\partial q$.
 
-
-
 ## 13. Performance
 
 ### 13.1 OpenMP Scaling
@@ -629,8 +612,6 @@ The GPU TreePM gravity pipeline runs concurrently with the CPU MFM hydrodynamics
 
 Sorting the SoA particle arrays into Morton order each step ensures spatial locality: nearby particles in 3D reside nearby in memory, improving cache hit rates during both LBVH neighbor searches and MFM pairwise flux evaluations.
 
-
-
 ## 14. Data Input/Output
 
 ### 14.1 HDF5 Snapshots
@@ -647,53 +628,52 @@ Runtime parameters are read from an INI-format configuration file. Key parameter
 
 **Table 1.** Key runtime configuration parameters and defaults.
 
-| Section | Parameter | Default | Description |
+| Section            | Parameter                    | Default   | Description  |
 | --- | --- | --- | --- |
-| `[domain]` | `box_size_mpc` | `96.0` | Comoving base-cube side length $L_\mathrm{box}$ (Mpc) |
-| `[domain]` | `domain_size_x_factor` | `1` | Integer $x$-axis domain replication factor $K \ge 1$ |
-| `[domain]` | `mesh_size_1d` | `64` | Base PM grid dimension $N_\mathrm{grid}$ |
-| `[domain]` | `num_dm_particles_1d` | `64` | Base DM particles per dimension |
-| `[domain]` | `num_gas_particles_1d` | `64` | Base gas particles per dimension |
-| `[cosmology]` | `omega_m` | `0.3` | Matter density parameter |
-| `[cosmology]` | `omega_baryon` | `0.045` | Baryon density parameter |
-| `[cosmology]` | `omega_lambda` | `0.7` | Dark energy density parameter |
-| `[cosmology]` | `hubble_h` | `0.7` | Dimensionless Hubble constant |
-| `[cosmology]` | `sigma_8` | `0.81` | Power spectrum normalization |
-| `[cosmology]` | `spectral_index` | `0.96` | Spectral index $n_s$ |
-| `[time]` | `a_start` | `0.02` | Starting scale factor |
-| `[time]` | `a_end` | `1.0` | Final scale factor (or final time if non-expanding) |
-| `[time]` | `individual_particle_time` | `false` | Enable hierarchical block timesteps |
-| `[time]` | `hydro_courant_factor` | `0.3` | CFL coefficient |
-| `[time]` | `gravity_accuracy_eta` | `0.01` | Gravity timestep accuracy $\eta$ |
-| `[gravity]` | `comoving_softening_factor` | `0.033` | Softening as fraction of $\bar{d}$ |
-| `[gravity]` | `pm_smoothing_cells` | `1.25` | PM smoothing in cells |
-| `[gravity]` | `cutoff_radius_factor` | `4.5` | Short-range tree cutoff in units of $r_s$ |
-| `[gravity]` | `use_adaptive_softening_gas` | `false` | Enable adaptive softening for gas |
-| `[gravity]` | `use_adaptive_softening_dm` | `false` | Enable adaptive softening for DM |
-| `[gravity]` | `tree_opening_angle` | `0.5` | Barnes–Hut opening angle $\theta$ ($0$ = exact PP) |
-| `[hydro]` | `target_neighbors` | `32.0` | Target neighbor count $N_\mathrm{ngb}$ |
-| `[hydro]` | `enable_metal_diffusion` | `true` | Enable Smagorinsky turbulent metal diffusion |
-| `[hydro]` | `metal_diffusion_coeff` | `0.05` | Turbulent diffusion constant $C_\mathrm{diff}$ |
-| `[thermodynamics]` | `gamma` | `5/3` | Adiabatic index |
-| `[thermodynamics]` | `temp_floor_k` | `2.73` | Baseline physical temperature floor $T_\mathrm{floor}$ (K) |
-| `[thermodynamics]` | `dual_energy_threshold` | `0.001` | DEF truncation threshold $\alpha_\mathrm{DEF}$ |
-| `[thermodynamics]` | `entropy_switch_alpha_kin` | `0.0` | Kinetic entropy-switch threshold $\alpha_\mathrm{kin}$ ($0$ = off) |
-| `[thermodynamics]` | `entropy_switch_alpha_grav` | `0.0` | Gravitational entropy-switch threshold $\alpha_\mathrm{grav}$ ($0$ = off) |
-| `[thermodynamics]` | `use_effective_eos` | `false` | Enable polytropic eEOS thermodynamic floor |
-| `[thermodynamics]` | `eos_gamma` | `4/3` | eEOS polytropic index $\gamma_\mathrm{eff}$ |
-| `[thermodynamics]` | `eos_temp_k` | `10000.0` | eEOS normalization temperature $T_{\mathrm{eos},0}$ (K) |
-| `[stars]` | `enable_star_formation` | `false` | Enable stochastic Schmidt-law star formation |
-| `[stars]` | `sf_density_threshold_cgs` | `0.1` | SF physical density threshold $n_{H,\mathrm{sf}}$ ($\mathrm{cm}^{-3}$) |
-| `[stars]` | `sf_max_temp_k` | `15000.0` | SF fixed temperature ceiling $T_{\max,\mathrm{sf}}$ (K) |
-| `[stars]` | `sf_eos_temp_margin_dex` | `0.5` | SF max $\log_{10}(T/T_\mathrm{eos})$ margin when eEOS is active |
-| `[stars]` | `sf_efficiency` | `0.05` | SF efficiency per dynamical time $c_*$ |
-| `[stars]` | `enable_sn_feedback` | `false` | Enable stochastic thermal SNII feedback |
-| `[stars]` | `sn_delta_t_k` | `3.16e7` | SNII heating jump $\Delta T$ ($10^{7.5}\;\mathrm{K}$) |
-| `[stars]` | `sn_metal_yield` | `0.025` | Net Chabrier-IMF SNII metal yield $y_\mathrm{SNII}$ |
-| `[stars]` | `enable_stellar_mass_return` | `false` | Enable continuous Chabrier-IMF stellar mass return |
-| `[stars]` | `agb_metal_yield` | `0.01` | Post-SNII AGB/Type Ia metal yield $y_\mathrm{AGB}$ |
-| `[output]` | `save_hdf5_every_delta_a` | `0.005` | Snapshot cadence ($\Delta a$, or $\Delta t$ if non-expanding) |
-
+| `[domain]`         | `box_size_mpc`               | `96.0`    | Comoving base-cube side length $L_\mathrm{box}$ (Mpc)                     |
+| `[domain]`         | `domain_size_x_factor`       | `1`       | Integer $x$-axis domain replication factor $K \ge 1$                      |
+| `[domain]`         | `mesh_size_1d`               | `64`      | Base PM grid dimension $N_\mathrm{grid}$                                  |
+| `[domain]`         | `num_dm_particles_1d`        | `64`      | Base DM particles per dimension                                           |
+| `[domain]`         | `num_gas_particles_1d`       | `64`      | Base gas particles per dimension                                          |
+| `[cosmology]`      | `omega_m`                    | `0.3`     | Matter density parameter                                                  |
+| `[cosmology]`      | `omega_baryon`               | `0.045`   | Baryon density parameter                                                  |
+| `[cosmology]`      | `omega_lambda`               | `0.7`     | Dark energy density parameter                                             |
+| `[cosmology]`      | `hubble_h`                   | `0.7`     | Dimensionless Hubble constant                                             |
+| `[cosmology]`      | `sigma_8`                    | `0.81`    | Power spectrum normalization                                              |
+| `[cosmology]`      | `spectral_index`             | `0.96`    | Spectral index $n_s$                                                      |
+| `[time]`           | `a_start`                    | `0.02`    | Starting scale factor                                                     |
+| `[time]`           | `a_end`                      | `1.0`     | Final scale factor (or final time if non-expanding)                       |
+| `[time]`           | `individual_particle_time`   | `false`   | Enable hierarchical block timesteps                                       |
+| `[time]`           | `hydro_courant_factor`       | `0.3`     | CFL coefficient                                                           |
+| `[time]`           | `gravity_accuracy_eta`       | `0.01`    | Gravity timestep accuracy $\eta$                                          |
+| `[gravity]`        | `comoving_softening_factor`  | `0.033`   | Softening as fraction of $\bar{d}$                                        |
+| `[gravity]`        | `pm_smoothing_cells`         | `1.25`    | PM smoothing in cells                                                     |
+| `[gravity]`        | `cutoff_radius_factor`       | `4.5`     | Short-range tree cutoff in units of $r_s$                                 |
+| `[gravity]`        | `use_adaptive_softening_gas` | `false`   | Enable adaptive softening for gas                                         |
+| `[gravity]`        | `use_adaptive_softening_dm`  | `false`   | Enable adaptive softening for DM                                          |
+| `[gravity]`        | `tree_opening_angle`         | `0.5`     | Barnes–Hut opening angle $\theta$ ($0$ = exact PP)                        |
+| `[hydro]`          | `target_neighbors`           | `32.0`    | Target neighbor count $N_\mathrm{ngb}$                                    |
+| `[hydro]`          | `enable_metal_diffusion`     | `true`    | Enable Smagorinsky turbulent metal diffusion                              |
+| `[hydro]`          | `metal_diffusion_coeff`      | `0.05`    | Turbulent diffusion constant $C_\mathrm{diff}$                            |
+| `[thermodynamics]` | `gamma`                      | `5/3`     | Adiabatic index                                                           |
+| `[thermodynamics]` | `temp_floor_k`               | `2.73`    | Baseline physical temperature floor $T_\mathrm{floor}$ (K)                |
+| `[thermodynamics]` | `dual_energy_threshold`      | `0.001`   | DEF truncation threshold $\alpha_\mathrm{DEF}$                            |
+| `[thermodynamics]` | `entropy_switch_alpha_kin`   | `0.0`     | Kinetic entropy-switch threshold $\alpha_\mathrm{kin}$ ($0$ = off)        |
+| `[thermodynamics]` | `entropy_switch_alpha_grav`  | `0.0`     | Gravitational entropy-switch threshold $\alpha_\mathrm{grav}$ ($0$ = off) |
+| `[thermodynamics]` | `use_effective_eos`          | `false`   | Enable polytropic eEOS thermodynamic floor                                |
+| `[thermodynamics]` | `eos_gamma`                  | `4/3`     | eEOS polytropic index $\gamma_\mathrm{eff}$                               |
+| `[thermodynamics]` | `eos_temp_k`                 | `10000.0` | eEOS normalization temperature $T_{\mathrm{eos},0}$ (K)                   |
+| `[stars]`          | `enable_star_formation`      | `false`   | Enable stochastic Schmidt-law star formation                              |
+| `[stars]`          | `sf_density_threshold_cgs`   | `0.1`     | SF physical density threshold $n_{H,\mathrm{sf}}$ ($\mathrm{cm}^{-3}$)    |
+| `[stars]`          | `sf_max_temp_k`              | `15000.0` | SF fixed temperature ceiling $T_{\max,\mathrm{sf}}$ (K)                   |
+| `[stars]`          | `sf_eos_temp_margin_dex`     | `0.5`     | SF max $\log_{10}(T/T_\mathrm{eos})$ margin when eEOS is active           |
+| `[stars]`          | `sf_efficiency`              | `0.05`    | SF efficiency per dynamical time $c_*$                                    |
+| `[stars]`          | `enable_sn_feedback`         | `false`   | Enable stochastic thermal SNII feedback                                   |
+| `[stars]`          | `sn_delta_t_k`               | `3.16e7`  | SNII heating jump $\Delta T$ ($10^{7.5}\;\mathrm{K}$)                     |
+| `[stars]`          | `sn_metal_yield`             | `0.025`   | Net Chabrier-IMF SNII metal yield $y_\mathrm{SNII}$                       |
+| `[stars]`          | `enable_stellar_mass_return` | `false`   | Enable continuous Chabrier-IMF stellar mass return                        |
+| `[stars]`          | `agb_metal_yield`            | `0.01`    | Post-SNII AGB/Type Ia metal yield $y_\mathrm{AGB}$                        |
+| `[output]`         | `save_hdf5_every_delta_a`    | `0.005`   | Snapshot cadence ($\Delta a$, or $\Delta t$ if non-expanding)             |
 
 ## References
 
